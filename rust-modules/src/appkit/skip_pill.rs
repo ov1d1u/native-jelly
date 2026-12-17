@@ -1,13 +1,14 @@
 //! The **Skip Intro / Skip Credits** control. While the playhead sits inside one of the playing
 //! leaf's server markers (`metadata::playing_markers`, fetched with `?includeMarkers=1`) this
 //! button TAKES THE PLACE of the transport's Subtitles/Audio discs — same row, same right edge,
-//! same height — and the discs return the moment the segment ends.
+//! same height — and the discs return the moment the segment ends. When the transport hides, the
+//! button stays: it stands alone over the bare video at the same place for the rest of the
+//! segment ([`draw_alone`], `PlayerScreen::skip_alone`), and OK presses it.
 //!
 //! Replacing them rather than joining them is the design call: one wide unmissable target in the
 //! spot the eye already goes for transport controls. The cost is that CC/Audio are unreachable for
-//! the length of the segment, and that the button only exists while the HUD is up — which is why
-//! `app.rs` RAISES the HUD once when a segment begins and parks focus here, so a bare OK still
-//! skips in one press instead of three.
+//! the length of the segment. The loop still RAISES the HUD once when a segment begins and parks
+//! focus here, so the offer is noticed; after the linger the button stays on its own.
 #![allow(dead_code)]
 use crate::metadata::{self, MarkerKind};
 use crate::ui::theme;
@@ -77,6 +78,15 @@ pub(crate) fn prompt_for(m: metadata::Marker) -> Prompt {
 /// focus springs. It was a module `static mut` on the other side of `ctrl_slot` until then.
 pub(crate) fn rect(row: &mut crate::appkit::player_hud::TransportRow, pr: Prompt, measure: &dyn nj_machine::machine::Measure) -> Rect {
     crate::appkit::player_hud::ctrl_slot(row, pr.label(), measure)
+}
+
+/// Draw the button ALONE over the bare video, at the control-row slot it holds while the
+/// transport is up, so hiding the transport leaves it exactly where it was. Always focused: with
+/// the transport down it is the one control on screen and the one OK presses
+/// (`PlayerScreen::skip_alone`). The focused `Unkeyed` face is a flat accent fill with a white
+/// rim, legible on the picture without the transport's ramp behind it.
+pub(crate) fn draw_alone(row: &mut crate::appkit::player_hud::TransportRow, pr: Prompt, measure: &dyn nj_machine::machine::Measure) {
+    draw(row, crate::ui::Painter::root(), pr, true, measure);
 }
 
 /// Draw the button in the control row. Called by `player_hud` INSTEAD of the two discs.
