@@ -672,6 +672,13 @@ When the segment begins the HUD is raised and the focus ring is parked on the pi
 skips**. OK seeks past the segment and resumes; on a `final` credits marker it finishes the item
 instead. The pill leaves with the segment, and focus returns to the scrubber when it does.
 
+**The pill outlives the HUD.** When the transport hides, the pill stays at the same place over the
+bare video for the rest of the segment, drawn focused. While it stands alone **OK presses it**
+(rather than toggling play/pause) without raising the transport, and the pointer can click it.
+Play/Pause still pauses, and every other key raises the transport as usual. It does not stand alone
+under an open Info card or Chapters strip, the Timing capsule or a failure read-out, and Up Next
+never does: its countdown already holds the HUD up.
+
 **3. Over the credits with another episode queued: Up Next.** The row becomes the next episode's
 still, a caption (*"Up Next · S2, E4 · Laura"*), and **two buttons — Watch Credits** on the left and
 **Next Episode** on the right, with the focus ring parked on *Next Episode*. A **10 s countdown**
