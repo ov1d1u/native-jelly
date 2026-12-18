@@ -668,7 +668,8 @@ checklist #48 N/A rather than failing.
 **2. Over a marked segment: a Skip pill.** When the server has marked an intro or credits region and
 the playhead is inside it, a single **Skip Intro** / **Skip Credits** pill takes the row — same
 position, same height, never narrower than the disc pair, so the transport does not visibly jump.
-When the segment begins the HUD is raised and the focus ring is parked on the pill, so **one bare OK
+When the segment begins with the transport up, the focus ring is parked on the pill; with it hidden,
+the pill appears alone over the video and the transport stays down. Either way **one bare OK
 skips**. OK seeks past the segment and resumes; on a `final` credits marker it finishes the item
 instead. The pill leaves with the segment, and focus returns to the scrubber when it does.
 

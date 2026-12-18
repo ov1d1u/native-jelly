@@ -8,8 +8,8 @@
 //!
 //! Replacing them rather than joining them is the design call: one wide unmissable target in the
 //! spot the eye already goes for transport controls. The cost is that CC/Audio are unreachable for
-//! the length of the segment. The loop still RAISES the HUD once when a segment begins and parks
-//! focus here, so the offer is noticed; after the linger the button stays on its own.
+//! the length of the segment. A segment beginning does not raise the HUD (`HudState::offer_began`):
+//! over a hidden transport the button appears alone, and skipping from there leaves the film bare.
 #![allow(dead_code)]
 use crate::metadata::{self, MarkerKind};
 use crate::ui::theme;

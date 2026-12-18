@@ -852,6 +852,10 @@ impl PlayerScreen {
             Self::ask(fx, PlayerReq::Transport(None));
             return Handled::Yes;
         };
+        if elem == ELEM_ROW_BASE && self.skip_alone(ps, now) {
+            self.press_lone_skip(fx);
+            return Handled::Yes;
+        }
         // A click on a control is a fresh interaction with the transport, exactly as a key is: it
         // re-arms the linger. Without it a pointer that had rested still for most of the 4.5 s
         // could click a disc whose deferred press (~210 ms) then committed AFTER the auto-hide had
@@ -1080,12 +1084,12 @@ impl PlayerScreen {
     }
 
     /// **The one spelling of "take the transport down by hand"** — UP off the control row, BACK
-    /// (with the option On) and an immediate jump all end here. Retire the whole scrub gesture
+    /// (with the option On), an immediate jump and a press of the lone Skip pill all end here. Retire the whole scrub gesture
     /// (preview, ramp and any pending tap commit: a caller that wants a pending tap to land, as
     /// BACK does, commits it first), park the ring on the scrubber, drop the linger, and dismiss
     /// until a bound key raises it again. One body so the sites cannot drift: they had, three
     /// copies disagreeing about whether a pending tap commit survived.
-    pub(super) fn dismiss_transport(&mut self) {
+    pub(crate) fn dismiss_transport(&mut self) {
         self.scrub.ns = -1;
         self.scrub.disengage();
         self.scrub.commit_at = 0;
@@ -1118,15 +1122,23 @@ impl PlayerScreen {
             // The transport was hidden, so the one control on screen was the lone Skip pill
             // (`skip_alone`): OK presses it, through the same deferred row press a focused pill
             // takes, and the transport stays down — skipping is not a reason to cover the film.
-            self.hud.nav.focus = 1;
-            self.hud.nav.btn = 0;
-            Self::ask(fx, PlayerReq::ArmControlRow);
-            self.publish();
+            self.press_lone_skip(fx);
             return;
         } else {
             Self::ask(fx, PlayerReq::Transport(None));
         }
         self.hud.extend(now, input::HUD_LINGER_MS);
+        self.publish();
+    }
+
+    /// Press the lone Skip pill, by OK or by a click. The dismissal is renewed, not merely left
+    /// alone: the press that got here has cleared it, and a linger still running (or a pause)
+    /// would bring the transport up under the press.
+    fn press_lone_skip<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
+        self.dismiss_transport();
+        self.hud.nav.focus = 1;
+        self.hud.nav.btn = 0;
+        Self::ask(fx, PlayerReq::ArmControlRow);
         self.publish();
     }
 
@@ -2100,6 +2112,7 @@ mod step_ladder_tests {
             page.slot = slot;
             page.busy = busy;
             page.transport = true;
+            page.hud.until = 1_001; // the transport really is up, with its linger nearly spent
             let cx = cx();
             let mut f = DrawFrame::new(&cx, crate::ui::Painter::root());
             page.record_stops(&mut f, true);
@@ -2740,6 +2753,23 @@ mod scrub_ownership_tests {
         assert_eq!(reqs, vec![PlayerReq::ArmControlRow], "OK on the lone pill skips");
         assert_eq!((page.hud.nav.focus, page.hud.nav.btn), (1, 0), "…by arming the pill itself");
         assert!(!page.hud_up(ps, 1_000), "…without raising the transport");
+
+        // …even when a hand-hidden transport still had linger left, which the key un-dismissed.
+        let mut page = hidden(intro);
+        page.hud.until = 60_000;
+        page.hud.note_fresh_press(ps, 1_000, false);
+        assert_eq!(key(&mut page, SDLK_RETURN, Edge::Down, 1_000).1, vec![PlayerReq::ArmControlRow]);
+        assert!(page.skip_alone(ps, 1_000), "still alone when the press commits");
+
+        // A click on it is the same press, and keeps the film as bare.
+        let mut page = hidden(intro);
+        let clicked = ScreenEvent::Input(InputEvent {
+            kind: InputKind::Click { x: pill.cx(), y: pill.cy(), hit: Some(player_hud::ELEM_ROW_BASE) },
+            at: Tick { ms: 1_000, dt_us: 0 },
+            source: Source::Sdl,
+        });
+        assert_eq!(run(&mut page, clicked).1, vec![PlayerReq::ArmControlRow]);
+        assert!(page.skip_alone(ps, 1_000), "a click does not raise the transport either");
 
         // With the discs in the row, OK over bare video is still play/pause.
         let mut page = hidden(ControlSlot::Discs(player_hud::Controls::NONE));
