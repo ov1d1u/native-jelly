@@ -10,11 +10,19 @@ subsystem has a guide of its own next to the code.
 
 ## Requirements
 
-The ARM/webOS product build requires macOS (x86_64 or arm64) or **arm64** Linux because the webOS
-NDK has no x86_64 Linux build. The UI-only simulator also builds on x86_64 Ubuntu through WSLg on
-Windows and needs no webOS NDK; run `tools/sim.ps1 setup` there.
+The ARM/webOS product build runs on macOS (x86_64 or arm64) and on Linux (arm64 or x86_64). The
+UI-only simulator also builds on x86_64 Ubuntu through WSLg on Windows and needs no webOS NDK; run
+`tools/sim.ps1 setup` there.
 
-- The **webOS NDK**, fetched by `make setup-env` (a few hundred MB, once).
+- The **webOS NDK**, installed by `make setup-env` (a few hundred MB, once). On macOS and arm64
+  Linux it downloads webosbrew's published SDK. webosbrew publishes none for x86_64 Linux, so there
+  `make setup-env` builds the same release from source with `ci/build-webos-ndk.sh`: about 35 minutes
+  with 4 jobs, ~9 GB of scratch space next to the SDK (removed afterwards), and these host packages
+  (Debian/Ubuntu names): `gcc g++ make cmake git patch bzip2 xz-utils gettext file pkg-config
+  libexpat1-dev libxml2-dev python3 curl locales`, with the `en_US.UTF-8` locale generated. Every
+  source download is checked against a pinned sha256, and the finished SDK's sysroot, headers and
+  GCC's C runtime against a pinned digest (the same as the downloaded linux-aarch64 SDK's); the
+  script explains what it pins and why.
 - A **Rust nightly** toolchain with `rust-src` (for `-Z build-std`) and `clippy` (the lint gate).
 - **CMake** — the normal build cross-compiles Sentry Native, and `ci/build-sentry-native.sh` stops
   with an explicit error without it.
@@ -79,7 +87,9 @@ The platform entry points are deliberately separate:
 - macOS: `make sim-macos`, `make sim-macos-run`, and `make sim-macos-shot`. This build includes
   host FFmpeg, so the pipeline between the socket and decoder runs on the host. The historical
   `sim`, `sim-run`, and `sim-shot` names remain aliases for these macOS targets.
-- Linux: `make sim-linux` builds the optimized UI/Plex simulator without host FFmpeg. Run the
+- Linux: `make sim-linux` builds the optimized UI/Plex simulator. Its host FFmpeg (demux only,
+  the television's component list) is staged into `pkg/linux-host/`, apart from the ARM libraries
+  of the same names in `pkg/`; `make sim-linux-run` adds playback. Run the
   resulting `rust-modules/target-sim/release/nativejelly-sim` under X11 or Wayland with
   `NJ_APP_DIR=pkg` (or use the matching path below a custom `SIM_TDIR`).
 - Windows/WSLg: `tools/sim.ps1 build|run|shot|send`, backed by the `make sim-wsl` compatibility
@@ -96,7 +106,9 @@ about LG's decoder and video plane. Those need the set.
 
 `.github/workflows/simulators.yml` links and launches the Linux and macOS variants when shared
 simulator inputs change. Linux runs a 1920x1080 screenshot smoke test under Xvfb; macOS performs
-the same smoke test through its native window server. The Windows job parses `tools/sim.ps1` with
+the same smoke test through its native window server. Linux also replays the committed product
+recordings (`tests/fixtures/replay/`), and both jobs run the host FFmpeg and ASS tests over their
+own platform's staged libraries. The Windows job parses `tools/sim.ps1` with
 Windows PowerShell 5.1 and PowerShell 7. Hosted Windows runners cannot boot WSLg, so Linux runtime
 coverage is the runtime half of the Windows/WSLg path until a native Windows binary exists.
 The workflow is path-filtered, so do not make `Simulator CI` a required status check: GitHub leaves

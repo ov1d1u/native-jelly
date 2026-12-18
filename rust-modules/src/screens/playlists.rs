@@ -80,6 +80,12 @@ pub(crate) struct PlaylistsScreen {
     preview: Option<browse::Preview>,
 }
 
+/// The user's playlists in the UI language's name order: a whole list shown by name, whose
+/// order — the server's SortName — carries no meaning of its own.
+fn sort_playlists(lists: &mut [crate::jf::playlists::Playlist]) {
+    nj_platform::i18n::sort_by_name(lists, |p| &p.name);
+}
+
 impl PlaylistsScreen {
     pub(crate) fn new(entry: EntryId, instance: InstanceId, sid: ServerId, item: Option<String>) -> Self {
         Self { entry, instance, sid, item, page: Page::Lists, lists: Vec::new(),
@@ -233,9 +239,10 @@ impl PlaylistsScreen {
         let mut seat = self.form.selected_id().cloned();
         match (pending.request, result) {
             (Request::List, Ok(Reply::Lists(lists))) => {
-                if self.browsing() { seat = lists.first().map(|p| Action::List(p.id.clone())); }
                 self.member_covers.clear();
                 self.lists = lists;
+                sort_playlists(&mut self.lists);
+                if self.browsing() { seat = self.lists.first().map(|p| Action::List(p.id.clone())); }
             }
             (Request::Entries { .. }, Ok(Reply::Entries(entries))) => {
                 if let Some((index, rating_key)) = pending.moved {
@@ -262,6 +269,7 @@ impl PlaylistsScreen {
             }
             (Request::Create { .. }, Ok(Reply::Created(list))) => {
                 self.lists.push(list.clone());
+                sort_playlists(&mut self.lists);
                 self.list = Some(list);
                 self.page = if self.item.is_some() { Page::Added } else { Page::Entries };
                 self.entries.clear();
@@ -275,6 +283,7 @@ impl PlaylistsScreen {
             }
             (Request::Rename { playlist, name }, Ok(Reply::Saved)) => {
                 if let Some(p) = self.lists.iter_mut().find(|p| p.id == playlist) { p.name.clone_from(&name); }
+                sort_playlists(&mut self.lists);
                 if let Some(p) = &mut self.list { p.name = name; }
                 self.page = Page::Edit;
                 seat = Some(Action::Rename);
@@ -625,6 +634,23 @@ impl LogicalState for PlaylistsScreen {
 }
 
 #[cfg(test)]
+mod sort_tests {
+    use crate::jf::playlists::Playlist;
+
+    /// The playlists read in the UI language's order, not the server's SortName order (a Latin
+    /// transliteration compared by code point, which puts Фантастика before Комедия).
+    #[test]
+    fn playlists_sort_in_the_ui_languages_order() {
+        let _ru = nj_platform::i18n::language_on_this_thread_for_test(nj_platform::i18n::Preference::Ru);
+        let list = |name: &str| Playlist { id: name.into(), name: name.into(), ..Default::default() };
+        let mut lists = vec![list("Боевики"), list("Фантастика"), list("Комедии"), list("Ужасы")];
+        super::sort_playlists(&mut lists);
+        let names: Vec<&str> = lists.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["Боевики", "Комедии", "Ужасы", "Фантастика"]);
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use super::super::family::InnerHost;
@@ -655,6 +681,18 @@ mod tests {
         effects(&mut s, |s, fx| s.poll(false, fx));
         assert_eq!(s.page, Page::Added);
         assert_eq!(s.status(), msg::jellyfin_playlist_already_present());
+    }
+
+    #[test]
+    fn browsing_playlists_seats_on_the_first_sorted_item() {
+        let _ru = nj_platform::i18n::language_on_this_thread_for_test(nj_platform::i18n::Preference::Ru);
+        let mut s = PlaylistsScreen::new(EntryId(3), InstanceId(4), ServerId::UNSET, None);
+        let (reply, receipt) = mpsc::channel();
+        s.pending = Some(Pending { request: Request::List, receipt, moved: None });
+        let list = |id: &str, name: &str| Playlist { id: id.into(), name: name.into(), ..Default::default() };
+        reply.send(Ok(Reply::Lists(vec![list("2", "Фантастика"), list("1", "Комедии")]))).unwrap();
+        effects(&mut s, |s, fx| s.poll(false, fx));
+        assert_eq!(s.form.selected_id(), Some(&Action::List("1".into())));
     }
 
     fn effects(s: &mut PlaylistsScreen, step: impl FnOnce(&mut PlaylistsScreen, &mut Effects<'_, InnerHost>))

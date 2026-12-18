@@ -82,7 +82,7 @@ pub const SEARCH_GROUPS: [(&str, &str, &str); 4] = [
 
 /// `Fields=` for list endpoints: what a poster grid and a shelf draw, without the per-item
 /// `MediaSources` a detail page needs (those make a 50-row page ~40x larger).
-const LIST_FIELDS: &str =
+pub(super) const LIST_FIELDS: &str =
     "PrimaryImageAspectRatio,Overview,Genres,DateCreated,ChildCount,RecursiveItemCount,ProviderIds,Taglines";
 /// …and for rows that may be PLAYED straight from the list (episodes, Up Next, Continue
 /// Watching): those need their media sources so the route can pick a part without a detail read.
@@ -259,6 +259,11 @@ impl<'a> Jf<'a> {
     /// Worker-only bounded preview request. Header authentication also works on private libraries.
     pub(crate) fn preview_bytes(&self, path: &str, max: usize) -> crate::catalog::ArtFetch {
         self.c.jf_preview_get(path, &[&self.auth_header()], max)
+    }
+
+    /// [`Self::preview_bytes`] for a whole file, which may take longer than a preview may.
+    pub(super) fn file(&self, path: &str, max: usize, timeout_s: i32) -> crate::catalog::ArtFetch {
+        self.c.jf_file_get(path, &[&self.auth_header()], max, timeout_s)
     }
 
     pub(crate) fn get<T: DeserializeOwned>(&self, path: &str) -> Option<T> {
@@ -472,13 +477,17 @@ impl<'a> Jf<'a> {
                     .s("ParentId", &section_guid)
                     .s("IncludeItemTypes", jf_type)
                     .build())?;
-                f.genres.iter().map(|g| LibrarySection {
+                let mut genres: Vec<LibrarySection> = f.genres.iter().map(|g| LibrarySection {
                     key: ids::intern(&g.id).to_string(),
                     kind: "genre".into(),
                     title: g.name.clone(),
                     size: 0,
                     ..Default::default()
-                }).collect()
+                }).collect();
+                // The library's whole genre list, shown by name: in the UI language's order. The
+                // server's is its SortName, a Latin transliteration compared by code point.
+                nj_platform::i18n::sort_by_name(&mut genres, |g| &g.title);
+                genres
             }
             "firstCharacter" => {
                 // One sorted read of every name, grouped by its first character — the server's own

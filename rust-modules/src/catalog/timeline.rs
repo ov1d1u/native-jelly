@@ -5,7 +5,17 @@ use super::client::Client;
 use super::params::TimelineReport;
 use super::servers::ServerId;
 
+pub(crate) struct CinemaIntro {
+    pub(crate) rk: String,
+    pub(crate) title: String,
+    pub(crate) part: String,
+}
+
 impl Client {
+    pub(crate) fn cinema_intros(&self, rk: &str) -> Vec<CinemaIntro> {
+        self.jf().map(|j| j.cinema_intros(rk)).unwrap_or_default()
+    }
+
     /// Report playback state for `r.session` — started, progress, or stopped (see
     /// `jf::playback::Jf::timeline`). `true` when the server took the report; the caller logs the
     /// outcome, because a lost Stopped report is a resume point that never committed.

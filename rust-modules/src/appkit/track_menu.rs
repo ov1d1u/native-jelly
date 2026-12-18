@@ -153,10 +153,13 @@ pub(crate) enum StyleField {
     Size,
     Position,
     Color,
+    /// The text captions' face (#82). Its ladder is the server's list, held by the menu
+    /// ([`TrackMenuState::rungs`]); the field alone knows only Inter.
+    Font,
 }
 
 impl StyleField {
-    pub(crate) const ALL: [StyleField; 3] = [StyleField::Size, StyleField::Position, StyleField::Color];
+    pub(crate) const ALL: [StyleField; 4] = [StyleField::Size, StyleField::Position, StyleField::Color, StyleField::Font];
 
     fn ordinal(self) -> u32 {
         self as u32
@@ -168,6 +171,7 @@ impl StyleField {
             Self::Size => msg::widgets_tracks_style_size(),
             Self::Position => msg::widgets_tracks_style_position(),
             Self::Color => msg::widgets_tracks_color(),
+            Self::Font => msg::widgets_tracks_style_font(),
         }
     }
 
@@ -177,6 +181,7 @@ impl StyleField {
             Self::Size => SubtitleSize::LADDER.len(),
             Self::Position => SubtitlePosition::LADDER.len(),
             Self::Color => SubtitleTone::LADDER.len(),
+            Self::Font => 1,
         }
     }
 
@@ -186,6 +191,7 @@ impl StyleField {
             Self::Size => subtitle_size_label(SubtitleSize::from_index(i as u8)),
             Self::Position => subtitle_position_label(SubtitlePosition::from_index(i as u8)),
             Self::Color => tone_label(SubtitleTone::from_index(i as u8)),
+            Self::Font => nj_platform::i18n::msg::settings_playback_subtitle_font_default(),
         }
     }
 }
@@ -194,7 +200,7 @@ impl StyleField {
 /// page stack, not a value of this type (`docs/player-submenus.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrackPage {
-    /// Size, Position and Color, each a drill-in showing its current value.
+    /// Size, Position, Color and Font, each a drill-in showing its current value.
     Style,
     /// One field's picker: a checked [`TrackRow::Choice`] per rung.
     Picker(StyleField),
@@ -382,6 +388,11 @@ pub(crate) struct TrackMenuState {
     size: SubtitleSize,
     /// The caption position the Position rows read out and check.
     position: SubtitlePosition,
+    /// The chosen font's file name (empty = Inter), and the Font page's rows as
+    /// [`crate::player::sub_font::options`] answered for list generation `fonts_seen`.
+    font: String,
+    fonts: Vec<(String, String)>,
+    fonts_seen: u32,
     /// The pages pushed above the Subtitles root, outermost first (empty = the root). Each entry
     /// carries the opener and scroll of the page beneath it.
     pages: PageStack<TrackPage, TrackRow>,
@@ -478,6 +489,8 @@ pub(crate) enum TrackCommit {
     /// The caption's vertical position, picked on the Style > Position page
     /// (`route::select_subtitle_position`).
     SubtitlePosition(SubtitlePosition),
+    /// The text captions' font, by the server's file name (`player::sub_font::select`).
+    SubtitleFont(String),
     /// The caption's timing offset in ms (`player::set_subtitle_offset`) — produced by the Timing
     /// capsule overlay (plan §4), not by this panel: the Timing ROW here only opens that capsule
     /// ([`TrackOk::OpenTiming`]). The variant stays here because `TrackCommit` is the one
@@ -539,6 +552,9 @@ impl TrackMenuState {
             tone: crate::player::subtitle_tone(),
             size: crate::route::subtitle_size(),
             position: crate::route::subtitle_position(),
+            font: crate::player::sub_font::choice(),
+            fonts: Vec::new(),
+            fonts_seen: 0,
             pages: PageStack::new(),
             renderer: SubRenderer::Text,
             sub_sig: None,
@@ -554,6 +570,8 @@ impl TrackMenuState {
             background_owner: None,
         };
         s.form.table.min_panel_w = theme::layout::PLAYER_MENU_MIN_W;
+        crate::player::sub_font::refresh_list();
+        s.snapshot_fonts();
         s.sync_item(ps, meta);
         s.rebuild(ps, meta, tab, false);
         s
@@ -1014,6 +1032,41 @@ impl TrackMenuState {
         }
     }
 
+    /// The Font page's rows, from the list as it stands.
+    fn snapshot_fonts(&mut self) {
+        self.fonts_seen = crate::player::sub_font::list_generation();
+        self.fonts = crate::player::sub_font::options(&self.font);
+        self.fonts.truncate(256); // a field's block of focus keys
+    }
+
+    /// The server's font names arrive after the panel is up: refresh the page that reads them.
+    fn poll_fonts(&mut self) {
+        if self.fonts_seen == crate::player::sub_font::list_generation() {
+            return;
+        }
+        self.snapshot_fonts();
+        if let Some(page @ (TrackPage::Style | TrackPage::Picker(StyleField::Font))) = self.pages.top() {
+            let form = self.page_form(page);
+            self.form.refresh(form);
+        }
+    }
+
+    /// How many rungs `field`'s ladder has in this panel.
+    fn rungs(&self, field: StyleField) -> usize {
+        match field {
+            StyleField::Font => self.fonts.len(),
+            _ => field.rungs(),
+        }
+    }
+
+    /// The name of rung `i` of `field`'s ladder in this panel.
+    fn rung_label(&self, field: StyleField, i: usize) -> String {
+        match field {
+            StyleField::Font => self.fonts.get(i).map_or_else(|| field.rung_label(0).to_string(), |(label, _)| label.clone()),
+            _ => field.rung_label(i).to_string(),
+        }
+    }
+
     /// A Style picker's pick: the field's new rung, committed live, the panel and page staying so a
     /// run of picks is felt at once. The page's checkmark moves by refreshing it in place (scroll
     /// and focus kept). The already-checked rung is inert: nothing changes, nothing is written.
@@ -1043,6 +1096,14 @@ impl TrackMenuState {
                 self.tone = tone;
                 TrackCommit::SubtitleTone(tone)
             }
+            StyleField::Font => {
+                let Some((_, file)) = self.fonts.get(rung) else { return TrackOk::Inert };
+                if *file == self.font {
+                    return TrackOk::Inert;
+                }
+                self.font = file.clone();
+                TrackCommit::SubtitleFont(file.clone())
+            }
         };
         if let Some(page) = self.pages.top() {
             let form = self.page_form(page);
@@ -1057,6 +1118,7 @@ impl TrackMenuState {
             StyleField::Size => self.size.index(),
             StyleField::Position => self.position.index(),
             StyleField::Color => self.tone.index(),
+            StyleField::Font => self.fonts.iter().position(|(_, file)| *file == self.font).unwrap_or(0) as u8,
         };
         rung as usize
     }
@@ -1102,11 +1164,11 @@ impl TrackMenuState {
     }
 
     /// The Style page: one drill-in per field, each reading out its current value. Under an image
-    /// or styled subtitle Size and Position are disabled (dim, focusable, inert) and one note names
+    /// or styled subtitle Size, Position and Font are disabled (dim, focusable, inert) and one note names
     /// why; Color is live under every renderer — the subtitle ink tints bitmaps and ASS alike.
     fn style_form(&self) -> TrackForm {
         let field_row = |field: StyleField| {
-            Row::new(field.label()).value(field.rung_label(self.current_rung(field)))
+            Row::new(field.label()).value(self.rung_label(field, self.current_rung(field)))
         };
         let reaches = self.renderer == SubRenderer::Text;
         let mut sec = FormSection::new("")
@@ -1129,7 +1191,14 @@ impl TrackMenuState {
                 RowKind::Nav(TrackPage::Picker(StyleField::Color)),
                 (),
                 field_row(StyleField::Color),
-            );
+            )
+            .item(
+                TrackRow::OpenField(StyleField::Font),
+                RowKind::Nav(TrackPage::Picker(StyleField::Font)),
+                (),
+                field_row(StyleField::Font),
+            )
+            .disabled(!reaches);
         if let Some(note) = self.renderer.note() {
             sec = sec.note(note);
         }
@@ -1139,8 +1208,13 @@ impl TrackMenuState {
     /// A picker page: one choice per rung of `field`'s ladder, the current one checked.
     fn picker_form(&self, field: StyleField) -> TrackForm {
         let current = TrackRow::Choice(field, self.current_rung(field));
-        let sec = (0..field.rungs()).fold(FormSection::new(""), |sec, rung| {
-            sec.choice(TrackRow::Choice(field, rung), (), Row::new(field.rung_label(rung)), |id| *id == current)
+        let sec = (0..self.rungs(field)).fold(FormSection::new(""), |sec, rung| {
+            let mut row = Row::new(self.rung_label(field, rung));
+            // A font's name is the server's text, not the app's.
+            if field == StyleField::Font && rung > 0 {
+                row = row.server_label();
+            }
+            sec.choice(TrackRow::Choice(field, rung), (), row, |id| *id == current)
         });
         Form::new().section(sec)
     }
@@ -1563,6 +1637,7 @@ impl TrackMenuState {
             }
         } else {
             self.poll_subtitle_state(ps, meta);
+            self.poll_fonts();
         }
         // `update` subtracts its own top/bottom padding now — pass the panel's raw height.
         let natural = self.panel_rect(measure);
@@ -1826,6 +1901,7 @@ pub(crate) fn subtitle_size_label(size: SubtitleSize) -> &'static str {
 pub(crate) fn subtitle_position_label(position: SubtitlePosition) -> &'static str {
     use nj_platform::i18n::msg;
     match position {
+        SubtitlePosition::Lowest => msg::settings_playback_subtitle_position_lowest(),
         SubtitlePosition::Low => msg::settings_playback_subtitle_position_low(),
         SubtitlePosition::Middle => msg::settings_playback_subtitle_position_middle(),
         SubtitlePosition::High => msg::settings_playback_subtitle_position_high(),
@@ -3504,7 +3580,7 @@ mod enhancement_menu_tests {
     /// never heard the word "remux" and should not need to.
     #[test]
     fn enh_notes_and_reasons_never_use_jargon() {
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
+        use nj_platform::i18n::language_on_this_thread_for_test;
         const BANNED: &[&str] = &[
             "remux",
             "transcode",
@@ -3516,7 +3592,7 @@ mod enhancement_menu_tests {
             "base layer",
             "hdr10",
         ];
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+        for language in nj_platform::i18n::SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
             for (name, value) in [
                 ("enh_note_sidecar", nj_platform::i18n::msg::widgets_tracks_enh_note_sidecar()),
@@ -3744,9 +3820,9 @@ mod enhancement_menu_tests {
     /// `enh_rows_fit_menu_cap_es_be` over the Audio panel.
     #[test]
     fn subtitles_locked_note_fits_menu_cap_es_be() {
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
+        use nj_platform::i18n::language_on_this_thread_for_test;
         let mut out = Vec::new();
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+        for language in nj_platform::i18n::SHIPPED {
             let _g = nj_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
             let (menu, ps) = subtitles_tab(EnhTestFixture {
@@ -3842,6 +3918,9 @@ mod focus_tests {
             tone: SubtitleTone::White,
             size: SubtitleSize::Medium,
             position: SubtitlePosition::Low,
+            font: String::new(),
+            fonts: crate::player::sub_font::options(""),
+            fonts_seen: 0,
             pages: PageStack::new(),
             renderer: SubRenderer::Text,
             sub_sig: None,
@@ -4037,7 +4116,8 @@ mod keyed_form_tests {
         let mut ids = vec![TrackRow::SubOff, TrackRow::Timing, TrackRow::Style, TrackRow::Boost, TrackRow::Loudness];
         for field in StyleField::ALL {
             ids.push(TrackRow::OpenField(field));
-            ids.extend((0..field.rungs()).map(|i| TrackRow::Choice(field, i)));
+            let rungs = if field == StyleField::Font { 256 } else { field.rungs() };
+            ids.extend((0..rungs).map(|i| TrackRow::Choice(field, i)));
         }
         ids.extend((0..40).flat_map(|i| [TrackRow::Sub(i), TrackRow::Audio(i)]));
         let keys: Vec<u32> = ids.iter().map(|i| i.key().0).collect();
@@ -4310,13 +4390,37 @@ mod style_page_tests {
         for field in StyleField::ALL {
             let row = row_of(&menu, TrackRow::OpenField(field));
             assert_eq!(row.label, field.label());
-            assert_eq!(row.value.as_deref(), Some(field.rung_label(menu.current_rung(field))));
+            assert_eq!(row.value.as_deref(), Some(menu.rung_label(field, menu.current_rung(field)).as_str()));
         }
         teardown(&ps);
     }
 
-    /// Locks per renderer kind: plain text leaves all three live; an image subtitle dims Size and
-    /// Position with the image note; ASS dims them with its own; Color stays live in every case,
+    /// #82: the server's fonts arrive after the panel is open, and a pick commits the file name.
+    #[test]
+    fn the_font_page_lists_the_servers_fonts_and_commits_the_file() {
+        let _g = nj_base::testlock::serial();
+        crate::player::sub_font::set_list(&[]);
+        let (mut menu, ps, store) = open_text();
+        focus_id(&mut menu, TrackRow::Style);
+        menu.on_ok(store.view());
+        focus_id(&mut menu, TrackRow::OpenField(StyleField::Font));
+        menu.on_ok(store.view());
+        assert_eq!(menu.rungs(StyleField::Font), 1, "only Inter before the answer");
+        crate::player::sub_font::set_list(&["Serif.woff2"]);
+        menu.poll_fonts();
+        assert_eq!(row_of(&menu, TrackRow::Choice(StyleField::Font, 1)).label, "Serif");
+        focus_id(&mut menu, TrackRow::Choice(StyleField::Font, 1));
+        assert_eq!(
+            menu.on_ok(store.view()),
+            TrackOk::Commit { commit: TrackCommit::SubtitleFont("Serif.woff2".into()), keep_open: true }
+        );
+        assert!(row_of(&menu, TrackRow::Choice(StyleField::Font, 1)).checked);
+        crate::player::sub_font::set_list(&[]);
+        teardown(&ps);
+    }
+
+    /// Locks per renderer kind: plain text leaves all of them live; an image subtitle dims Size,
+    /// Position and Font with the image note; ASS dims them with its own; Color stays live in every case,
     /// and a dimmed row is inert for OK.
     #[test]
     fn size_and_position_lock_by_renderer_kind_and_color_never_does() {
@@ -4331,7 +4435,7 @@ mod style_page_tests {
             focus_id(&mut menu, TrackRow::Style);
             assert_eq!(menu.on_ok(store.view()), TrackOk::Navigated, "{codec}: Style itself is live");
             let locked = renderer != SubRenderer::Text;
-            for field in [StyleField::Size, StyleField::Position] {
+            for field in [StyleField::Size, StyleField::Position, StyleField::Font] {
                 assert_eq!(row_of(&menu, TrackRow::OpenField(field)).dim, locked, "{codec} {field:?}");
             }
             assert!(!row_of(&menu, TrackRow::OpenField(StyleField::Color)).dim, "{codec}: Color stays live");
@@ -4478,9 +4582,9 @@ mod style_page_tests {
     /// notes), and each picker page, judged by the same gates as the rest of the menu.
     #[test]
     fn every_style_page_fits_the_panel_in_every_language() {
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
+        use nj_platform::i18n::language_on_this_thread_for_test;
         let mut out = Vec::new();
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+        for language in nj_platform::i18n::SHIPPED {
             let _g = nj_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
             for codec in ["srt", "pgs", "ass"] {
@@ -4511,7 +4615,7 @@ mod style_page_tests {
     fn the_style_note_fits_two_lines_at_the_player_menu_floor() {
         use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
         let measure = nj_base::fontcov::advances::ShippedMeasure;
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+        for language in nj_platform::i18n::SHIPPED {
             let _g = nj_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
             for codec in ["pgs", "ass"] {
@@ -5055,9 +5159,9 @@ mod language_page_tests {
     /// judged by the same gates as the rest of the menu.
     #[test]
     fn the_language_pages_fit_the_panel_in_every_language() {
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
+        use nj_platform::i18n::language_on_this_thread_for_test;
         let mut out = Vec::new();
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+        for language in nj_platform::i18n::SHIPPED {
             let _g = nj_base::testlock::serial();
             let _guard = language_on_this_thread_for_test(language);
             let (mut menu, ps, store) = open(subs_with_vobsub());

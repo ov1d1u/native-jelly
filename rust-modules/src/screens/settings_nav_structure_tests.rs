@@ -1,7 +1,7 @@
 //! **One navigation architecture, enforced structurally** (docs/settings-form.md, "Navigation").
 //!
 //! For every form page the Settings family mounts — the root (signed out, and signed in to a
-//! multi-user account), Playback, and Audio & Subtitles with a loaded snapshot — and for every
+//! multi-user account), Playback, and Audio & subtitle languages with a loaded snapshot — and for every
 //! `Nav` row of each, driven through the REAL dispatcher and focus engine: OK, RIGHT (rule 8) and a
 //! pointer click each push exactly that row's destination, and BACK re-seats focus on the same
 //! row. A page that grew a private submenu, or a `Nav` row whose activation path differs from its
@@ -122,9 +122,9 @@ fn every_playback_field_pushes_its_picker() {
     let items = super::super::preferences::nav_items_for_test(super::super::preferences::Kind::Playback, None);
     assert_eq!(items.iter().map(|(_, d)| *d).collect::<Vec<_>>(),
         [SettingsPage::Picker(PickerKind::Quality), SettingsPage::Picker(PickerKind::DirectPlay),
-         SettingsPage::Picker(PickerKind::SubtitleSize), SettingsPage::Picker(PickerKind::SubtitlePosition),
+         SettingsPage::Picker(PickerKind::SubtitleSize), SettingsPage::Picker(PickerKind::SubtitlePosition), SettingsPage::Picker(PickerKind::SubtitleFont), SettingsPage::Picker(PickerKind::PlayerTitle),
          SettingsPage::Picker(PickerKind::NextEpisode), SettingsPage::Picker(PickerKind::SkipInterval),
-         SettingsPage::Picker(PickerKind::InstantDpadSeeking), SettingsPage::Picker(PickerKind::EpisodeNavigation),
+         SettingsPage::Picker(PickerKind::InstantDpadSeeking), SettingsPage::Picker(PickerKind::BackHidesControls), SettingsPage::Picker(PickerKind::EpisodeNavigation),
          SettingsPage::Picker(PickerKind::DtsPassthrough), SettingsPage::Picker(PickerKind::TruehdPassthrough)]);
     assert_every_nav_item_pushes_exactly_its_dest("playback", &items, &|| consent_opened(SettingsPage::Playback));
 }

@@ -19,6 +19,7 @@ pub(crate) fn begin_with_text(
     tracks: Vec<(i32, TextDialect)>,
     fonts: Vec<Font>,
 ) -> u64 {
+    crate::player::sub_font::load();
     let style = TextStyle::current();
     let header = text_ass::header(&style);
     headers.extend(

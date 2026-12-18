@@ -186,7 +186,8 @@ def build_locked(host, darwin, target, prefix, work, sources):
                          (ROOT / 'ci/arm-cc.py').read_bytes() +
                          (ROOT / 'ci/check-link-evidence.py').read_bytes()).hexdigest()
     stamp = prefix / '.dependencies-key'
-    static_names = ['libass.a', 'libharfbuzz.a', 'libfribidi.a', 'libfreetype.a']
+    static_names = ['libass.a', 'libharfbuzz.a', 'libfribidi.a', 'libfreetype.a',
+                    'libbrotlidec.a', 'libbrotlicommon.a']
     if not stamp.is_file() or stamp.read_text() != key or not all((prefix / 'lib' / n).is_file() for n in static_names):
         for name in ['source', 'objects']:
             shutil.rmtree(work / name, ignore_errors=True)
@@ -222,8 +223,10 @@ def build_locked(host, darwin, target, prefix, work, sources):
 
         # HVF: we render no Apple HVF fonts, and on macOS FreeType 2.15's hvf module
         # links against an external HVF renderer that does not exist (undefined _HVF_*).
-        cmake_build('freetype', ['-DFT_DISABLE_' + dep + '=ON'
-                               for dep in ['ZLIB', 'BZIP2', 'PNG', 'HARFBUZZ', 'BROTLI', 'HVF']])
+        # Brotli is what reads WOFF2, the format a Jellyfin server's fallback fonts often come in.
+        cmake_build('brotli', ['-DBROTLI_BUILD_TOOLS=OFF', '-DBROTLI_DISABLE_TESTS=ON'])
+        cmake_build('freetype', ['-DFT_REQUIRE_BROTLI=ON', *['-DFT_DISABLE_' + dep + '=ON'
+                               for dep in ['ZLIB', 'BZIP2', 'PNG', 'HARFBUZZ', 'HVF']]])
         autotools_build('fribidi', [])
         cmake_build('harfbuzz', ['-DHB_HAVE_FREETYPE=ON', '-DFREETYPE_LIBRARY=' + str(prefix / 'lib/libfreetype.a'),
                                 '-DFREETYPE_INCLUDE_DIRS=' + str(prefix / 'include/freetype2'),
@@ -241,6 +244,7 @@ def build_locked(host, darwin, target, prefix, work, sources):
     objects = [prefix / 'lib' / n for n in static_names]
     wrapper_flags = [f for f in flags if f != '-fvisibility=hidden']
     command = [cc, *wrapper_flags, '-I' + str(ROOT / 'include'), '-I' + str(prefix / 'include'),
+               '-I' + str(prefix / 'include/freetype2'),
                str(ROOT / 'src/ass.c'), *map(str, objects), '-lm']
     if darwin:
         symbols = sorted(set(re.findall(r'\b(plx_ass_\w+)\s*\(', (ROOT / 'include/ass.h').read_text())))

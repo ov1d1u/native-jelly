@@ -40,7 +40,8 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
 **`setup-environment` skill** (`.agents/skills/`) for the full one-time setup + troubleshooting.
 
 - `make setup-env` — download + extract + `relocate-sdk.sh` the webOS NDK into `$(WEBOS_SDK)`
-  (default `~/webos-ndk/…`). One-time; re-run `relocate-sdk.sh` if you move the SDK.
+  (default `~/webos-ndk/…`); on x86_64 Linux it builds the same release from source
+  (`ci/build-webos-ndk.sh`, ~35 min). One-time; re-run `relocate-sdk.sh` if you move the SDK.
 - `tools/sim.ps1 setup|build|run|shot|send` — Windows 11 UI/Plex simulator through the existing
   Ubuntu 22.04 WSLg runtime. It uses GPU-accelerated desktop OpenGL, keeps build/runtime state on
   WSL's Linux filesystem, and stages fonts, their notice and the bundled ASS renderer into an isolated app directory. Its `make sim-wsl`
@@ -76,7 +77,7 @@ the pinned Sentry Native cross-build), and `sshpass` (Homebrew; deploy/run use y
   previous major, and — since 2026-09-02 — **everything else in ONE scp from `DEPLOY_FILES`**,
   which is `APP_FILES` (the exact list `ipk` stages into the `.ipk`) minus those three carve-outs:
   this flavour's `appinfo.json`, both icon sizes, `pkg/splash.png`, the three font files
-  (UNCONDITIONALLY, including the 21 MB CJK face — the old `test -f || scp` guard on the fonts
+  (UNCONDITIONALLY, including the 22 MB CJK collection — the old `test -f || scp` guard on the fonts
   meant a changed one could never reach the TV, and a separate md5 guard on the CJK face alone had
   the same failure mode by omission: it kept `pkg/splash.png`, both icons, `pkg/OFL.txt` and
   `THIRD-PARTY-NOTICES.md` off the deploy path for as long as this recipe spelled its file list out
@@ -456,6 +457,11 @@ kills the process at `exec()` — before `main`, before the event log exists. So
   checking for version tolerance.
 - **`src/starfish.c`** resolves ACB and the webOS 5+ SDL exported-window API the same way, and
   picks between them (`vp_mode()`). The two are complementary across all 14 firmwares.
+- **`rust-modules/platform/src/i18n/collate.rs`** opens the television's ICU (`libicui18n.so.N`,
+  50 on 1.2.0 up to 74 on 11.2.0) the same way, through `dynlib::Handle`, trying N from 99 down;
+  the SONAME that opens fixes the `_N` suffix of its five `ucol_*` symbols. It opens at boot, when
+  the locale is resolved (before the frame loop starts), and a firmware without it sorts by
+  lowercased code point instead.
 - Adding a new FFmpeg/curl call means **adding it to the `dynlib!` block**. There is no link error
   to catch you any more — the failure is a logged `Incomplete` at boot and a refusal to demux.
 - **A VARIADIC C function keeps its `...`, in the position `curl.h` puts it** —
@@ -1007,6 +1013,18 @@ every thin back-edge with `file:line` (the work list for breaking it up); `--dot
 - **SAM keeps stale "running" state after a hard kill**, so a launch is a silent no-op relaunch
   unless you close-first — `make run`/`kill` do the `closeByAppId` first (and `luna-send -i` must
   stay subscribed for the launch to take).
+- **The app restarts itself in place, never through SAM** (Settings → Language's *Restart now*,
+  `tv::home::request_restart`; dev trigger `/tmp/nativejelly-restart`, which the app must be able
+  to remove: `/tmp` is sticky and the app runs as its own uid, so write it as that uid, or write and
+  `chown` it elsewhere and `mv` it into place; a root-owned trigger is logged `restart-watch IGNORED`,
+  the watcher stops for that run, and the file must be removed and the app relaunched). The loop ends, the
+  ordinary teardown runs, and `app::run_application` then calls `restart_if_requested`, which
+  `execve`s `/proc/self/exe` with the original argv and environment from `/proc/self/{cmdline,environ}`
+  plus `NJ_RESTARTED=<pid>`, after marking every fd above 2 close-on-exec and clearing the signal
+  mask (`platform/src/webos/restart.rs`). Same pid, so SAM's state is untouched; the log reads
+  `restart: exec … pid=N`, then (in the new image, which truncates the event log) the usual
+  `install:` and `appdir:` lines and `restart: resumed pid=N (was N)` third. A failed `execve` logs and exits normally; a teardown that
+  leaves a worker in firmware exits instead of restarting.
 - **App-switch lifecycle (was a black-screen bug), handled in `app/run.rs` (the `0x103`–`0x106` arms of the frame loop):** the TV sends SDL app
   events — `0x103`/`0x104` (will/did enter **background**) and `0x105`/`0x106` (will/did enter
   **foreground**). On background during playback the loop **suspends the buffer-feed** (preserving the

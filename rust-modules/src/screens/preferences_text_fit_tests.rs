@@ -1,4 +1,4 @@
-//! **Every Playback / Audio & Subtitles field row, and every picker level it opens onto, fits its
+//! **Every Playback / Audio & subtitle languages field row, and every picker level it opens onto, fits its
 //! column in every shipped language.** Lives beside the page (not in `settings_text_fit_tests.rs`)
 //! because `ci/check-deps.sh` forbids a screen from naming a sibling screen.
 //!
@@ -198,6 +198,8 @@ fn the_subtitle_mode_readouts_are_pinned_in_every_language() {
             "en" => "When audio isn't in the subtitle language",
             "es" => "Audio fuera del idioma de subtítulos",
             "ru" => "Когда звук не на языке субтитров",
+            "zh-Hans" => "音频非字幕语言时",
+            "zh-Hant" => "音訊非字幕語言時",
             _ => "Калі гук не на мове субцітраў",
         };
         assert_eq!(readouts[1], want, "{}", language.tag());

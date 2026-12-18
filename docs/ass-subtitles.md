@@ -12,16 +12,24 @@ per-track `chardetng` decision with the container language as a hint. Unqualifie
 tags leave GBK versus Big5 to the bytes. A whole sidecar is detected in one pass; embedded
 tracks settle after 160 non-ASCII bytes. Very short untagged tracks remain ambiguous.
 
-`ci/build-libass.py` builds a pinned libass with private FreeType, FriBidi and HarfBuzz. The
+`ci/build-libass.py` builds a pinned libass with private FreeType, FriBidi, HarfBuzz and Brotli
+(which is what lets FreeType read WOFF2 fonts). The
 application loads its own `libass-plx` by absolute path. Only the versioned `plx_ass_*` facade is
 exported; dependency symbols cannot collide with the firmware's font stack. `src/ass.c` reads
 libass structures through the same headers used to compile that library. No firmware libass or
 new Starfish API is required. Pins, checksums, license notices and corresponding source archives
 are part of the normal package/source-bundle workflow.
 
+**The viewer's font.** Settings > Playback > Subtitle font offers the Jellyfin server's fallback fonts
+(`player/sub_font.rs`, `jf/fonts.rs`). The chosen file is fetched on a worker (16 MB at most), added
+after the bundled faces, and its family named by every style of a synthesized text caption
+(`plx_ass_set_family`); characters it lacks still come from Inter and the faces below. Authored
+ASS/SSA and image subtitles are unaffected.
+
 Fonts. libass runs with no font provider, so it finds a face by family name among the faces the
 engine adds when a renderer is created (`ass/fonts.rs`): `appfont.ttf` and `appfont-bold.ttf`
-(Inter, the family the synthesized style names), `appfont-cjk.ttf`, then the
+(Inter, the family the synthesized style names), `appfont-cjk.ttc` (all five regional faces,
+"Noto Sans CJK KR/JP/SC/TC/HK"), then the
 22 `fonts/subs/NotoSans<Script>-Bold.ttf` faces listed in `fonts/subs/manifest.json`, in manifest
 order. Each Noto face answers to "PlxSubs" and "Inter" too, carries nothing Inter Bold covers, and
 has Inter Bold's win-metric proportions, so authored ASS naming an unknown family falls to a face

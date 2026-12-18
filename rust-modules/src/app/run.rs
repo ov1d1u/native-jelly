@@ -137,7 +137,11 @@ pub(crate) unsafe fn run(app: &mut App) {
         nj_platform::tv::window::pump_bus();
         nj_platform::tv::home::poll();
         if nj_platform::tv::home::take_exit() {
-            log("root press: terminating, as Settings asks");
+            log(if nj_platform::tv::home::restart_requested() {
+                "restart: terminating to start again"
+            } else {
+                "root press: terminating, as Settings asks"
+            });
             app.running = false;
         }
         // The one toast key mode owes the viewer (`net::keypin`'s facts), on every route.
@@ -1503,7 +1507,9 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
         // show has another episode queued and the Next episode preference is not Off, else leave
         // the player (back to the detail page or home, whichever is behind), instead of freezing
         // on the last frame.
-        if playback_may_run(app) && super::bridge::player(&app.pages).is_some() && crate::player::ended() {
+        let failed_intro = app.player.session.cinema.is_some()
+            && crate::player::state(&app.player.session) == crate::player::PlaybackState::Error;
+        if playback_may_run(app) && super::bridge::player(&app.pages).is_some() && (crate::player::ended() || failed_intro) {
             let handed_off_to_up_next = finish_playback(&mut app.player.session,
                 &mut app.adapters.player,
                 &mut app.refresh_hubs_at,
@@ -1995,6 +2001,10 @@ fn loop_requests(app: &mut App) {
                     app.boot_initial = None;
                 }
             }
+            crate::screens::registry::LoopReq::Restart => {
+                log("restart: requested from Settings > Language");
+                nj_platform::tv::home::request_restart();
+            }
             crate::screens::registry::LoopReq::LocalDataErased => {
                 finish_local_erasure(&app.bridge, &mut app.pages);
             }
@@ -2057,9 +2067,6 @@ fn loop_requests(app: &mut App) {
             // `(Frozen, Cached)` and never returns the page to `HostRender::Live` — the snapshot
             // survives the handover, which is what
             // `account_to_settings_never_unfreezes_the_host` pins.
-            crate::screens::registry::LoopReq::AccountPlaylists => {
-                super::bridge::nav_tab(&mut app.pages, &mut app.bridge, crate::screens::registry::HomeTab::Playlists, None, None);
-            }
             crate::screens::registry::LoopReq::AccountSettings => {
                 super::bridge::open_settings(&mut app.pages);
             }
@@ -2293,6 +2300,16 @@ pub(crate) unsafe fn update(app: &mut App, fr: &mut Frame) {
         if app.menu_play_await.is_some() {
             menu_play_tick(&mut app.player.session, &mut app.adapters.player,
                 &mut app.pages, &mut app.bridge, &mut app.menu_play_await, fr.now);
+        }
+        if super::deep_link::take_relaunch() {
+            // What LG's SDL did on a relaunch before main.c took its registration over.
+            unsafe { SDL_RaiseWindow(app.win) };
+            if let Some(link) = super::deep_link::take_launch() {
+                app.deep_link = Some(link);
+            }
+        }
+        if app.deep_link.is_some() {
+            super::deep_link::tick(&mut app.deep_link, &mut app.pages, &mut app.bridge, fr.now);
         }
         // Server-side view-state WRITES (Mark as Watched / Unwatched, Remove from Deck): send
         // the next queued one, land the last one's answer and kick the refresh it owes. Route-
@@ -2641,6 +2658,7 @@ pub(crate) unsafe fn report(app: &mut App, fr: &mut Frame) {
                 AppArg::Search => crate::focusprobe::Screen::Search,
                 AppArg::Playlists { item: None, .. } => crate::focusprobe::Screen::Playlists,
                 AppArg::LiveTv { .. } => crate::focusprobe::Screen::LiveTv,
+                AppArg::Favourites { .. } => crate::focusprobe::Screen::Favourites,
                 // The same words the heartbeat's `overlay=` uses, and — since phase 9 — from the
                 // same place: the SURFACE that is up. There is no second table; see
                 // `heartbeat_word_tests::focusprobe_player_overlay_delegates_to_the_shared_overlay_word_function`.
@@ -3292,6 +3310,7 @@ mod lifecycle_regression_tests {
             last_route_reported: Default::default(),
             ptr: Pointer::IDLE,
             menu_play_await: Default::default(),
+            deep_link: None,
             prev: Default::default(),
             refresh_hubs_at: Default::default(),
             library_poll: Default::default(),
@@ -4564,6 +4583,70 @@ mod lifecycle_regression_tests {
             rig.app.route().id(),
         );
         assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin));
+    }
+
+    /// **"Back hides controls", through the real loop.** The screen-level test drives
+    /// `PlayerScreen::step` by hand; this one sends the remote's own BACK key-down through
+    /// `ingest_sdl_event` and a dispatcher frame, the path a press takes on the television, and
+    /// reads what the player page asked the app for.
+    #[test]
+    fn back_over_visible_controls_hides_them_through_the_real_loop() {
+        use crate::route::BackHidesControls;
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED back_over_visible_controls_hides_them_through_the_real_loop: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        struct Restore(BackHidesControls, u8);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::route::restore_back_hides_controls(self.0);
+                crate::player::restore_state_for_test(self.1);
+            }
+        }
+        let _restore = Restore(crate::route::back_hides_controls(),
+            crate::player::swap_state_for_test(crate::player::PlaybackState::Playing));
+        crate::route::restore_back_hides_controls(BackHidesControls::On);
+        rig.request();
+        rig.resolve();
+        rig.accept_start();
+        frame(&mut rig.app, 16);
+        crate::player::swap_state_for_test(crate::player::PlaybackState::Playing);
+        assert!(super::super::bridge::player(&rig.app.pages).is_some(), "premise: the player is mounted");
+        let _ = rig.app.bridge.take_player_reqs();
+
+        let press = |app: &mut App, now: u32| -> Vec<crate::screens::registry::PlayerReq> {
+            clock::set_replay(now);
+            let mut fr = Frame::begin(&app.player.session, app.bridge.metadata_view());
+            fr.now = now;
+            app.ev = crate::app::events::encode_key(0, crate::ui::consts::WCODE_BACK, true);
+            event(app, &mut fr, SDL_KEYDOWN);
+            let inputs = std::mem::take(&mut app.inputs);
+            super::super::bridge::frame(&mut app.pages, &mut app.bridge,
+                nj_machine::machine::Tick { ms: now, dt_us: 16_000 }, inputs);
+            app.ev = crate::app::events::encode_key(0, crate::ui::consts::WCODE_BACK, false);
+            event(app, &mut fr, SDL_KEYUP);
+            let inputs = std::mem::take(&mut app.inputs);
+            super::super::bridge::frame(&mut app.pages, &mut app.bridge,
+                nj_machine::machine::Tick { ms: now + 16, dt_us: 16_000 }, inputs);
+            app.bridge.take_player_reqs()
+        };
+
+        let now = 10_000;
+        {
+            let player = super::super::bridge::player_mut(&mut rig.app.pages).unwrap();
+            player.hud.extend(now, HUD_LINGER_MS);
+        }
+        assert!(super::super::bridge::player(&rig.app.pages).unwrap().hud_up(&rig.app.player.session, now),
+            "premise: the controls are on screen");
+        let first = press(&mut rig.app, now);
+        assert!(first.is_empty(), "the first BACK only hides the controls, asked for {first:?}");
+        assert!(!super::super::bridge::player(&rig.app.pages).unwrap().hud_up(&rig.app.player.session, now + 32),
+            "…and they are down");
+        let second = press(&mut rig.app, now + 500);
+        assert!(second.contains(&crate::screens::registry::PlayerReq::Exit),
+            "a BACK over bare video leaves, asked for {second:?}");
     }
 }
 

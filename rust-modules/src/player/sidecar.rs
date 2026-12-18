@@ -316,6 +316,7 @@ fn decode(bytes: Vec<u8>, codec: &str) -> Result<Content, Failure> {
         super::text_ass::script_from_vtt(&clean)
     } else { super::text_ass::script_from_srt(&clean) };
     if converted.cues == 0 { return Err(Failure::Empty); }
+    super::sub_font::load();
     let style = super::text_style::TextStyle::current();
     let header = super::text_ass::header(&style);
     let header_len = header.len();

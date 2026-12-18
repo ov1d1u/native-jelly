@@ -655,6 +655,7 @@ nj_base::dynlib! {
         fn plx_ass_create(default_font: *const c_char) -> *mut c_void;
         fn plx_ass_destroy(ctx: *mut c_void);
         fn plx_ass_add_font(ctx: *mut c_void, name: *const c_char, data: *const u8, len: usize) -> i32;
+        fn plx_ass_set_family(ctx: *mut c_void, data: *const u8, len: usize) -> i32;
         fn plx_ass_load(ctx: *mut c_void, data: *const u8, len: usize, script: i32) -> i32;
         fn plx_ass_chunk(ctx: *mut c_void, data: *const u8, len: usize, start_ms: i64, duration_ms: i64) -> i32;
         fn plx_ass_prune_before(ctx: *mut c_void, deadline_ms: i64);
@@ -694,12 +695,12 @@ impl Native {
     fn open(source: &Source) -> Result<Self, Fault> {
         static LOADED: OnceLock<bool> = OnceLock::new();
         let loaded = *LOADED.get_or_init(|| {
-            native_ass::load(Some(asset_dir())).ok() && unsafe { plx_ass_abi_version() } == 3
+            native_ass::load(Some(asset_dir())).ok() && unsafe { plx_ass_abi_version() } == 4
         });
         if !loaded {
             return Err(Fault::Unavailable);
         }
-        let fallback = asset_dir().join("appfont-cjk.ttf");
+        let fallback = asset_dir().join("appfont-cjk.ttc");
         let fallback = CString::new(fallback.to_string_lossy().as_bytes())
             .map_err(|_| Fault::FontsUnavailable)?;
         let ptr = unsafe { plx_ass_create(fallback.as_ptr()) };
@@ -717,7 +718,7 @@ impl Native {
         // Inter, Inter Bold, the CJK face, then the per-script Noto faces (`fonts.rs`: the order
         // is load-bearing, and the files are read here, per renderer, never kept).
         let mut faces = fonts::bundled(asset_dir())?;
-        faces.insert(2, asset_dir().join("appfont-cjk.ttf"));
+        faces.insert(2, asset_dir().join("appfont-cjk.ttc"));
         for path in faces {
             let bytes = std::fs::read(&path).map_err(|_| Fault::FontsUnavailable)?;
             if bytes.len() > MAX_FONT_BYTES {
@@ -730,12 +731,23 @@ impl Native {
         for font in fonts.iter() {
             native.font(&font.name, &font.data)?;
         }
+        // The viewer's own face for app-styled captions. One the renderer refuses leaves Inter.
+        let user = match source.origin {
+            Origin::Text(style) => super::sub_font::font(style.font),
+            Origin::Authored => None,
+        }
+        .filter(|font| native.font(&font.name, &font.data).is_ok());
         let (data, script) = match &source.content {
             Content::Embedded { header, .. } => (header.as_ref(), 0),
             Content::Script { bytes, .. } => (bytes.as_ref(), 1),
         };
         if unsafe { plx_ass_load(native.0, data.as_ptr(), data.len(), script) } < 0 {
             return Err(Fault::Unreadable);
+        }
+        if let Some(font) = &user {
+            if unsafe { plx_ass_set_family(native.0, font.data.as_ptr(), font.data.len()) } < 0 {
+                nj_base::eventlog::log("subtitle font: no family name; keeping Inter");
+            }
         }
         native.append(source, 0)?;
         super::ass_perf::note_native_open();

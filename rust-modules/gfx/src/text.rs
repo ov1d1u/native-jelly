@@ -26,8 +26,9 @@
 //! `(string bytes, size, bold)` — run splitting is a pure function of the string, so the key still
 //! determines the texture — and the `ink_t`/`ink_b` cap-band machinery still measures one texture.
 //!
-//! **The chain, in order:** Inter (`appfont.ttf`) → the **bundled** `appfont-cjk.ttf` → the
-//! television's own `/usr/share/fonts/DroidSansFallback.ttf`. The bundled face is the guarantee,
+//! **The chain, in order:** Inter (`appfont.ttf`) → the **bundled** `appfont-cjk.ttc` → the
+//! television's own `/usr/share/fonts/DroidSansFallback.ttf`, with the bundled Arabic face ahead
+//! of that last one. The bundled CJK face is the guarantee,
 //! because a submission is graded on whatever firmware the reviewer happens to have; the system
 //! face behind it is free insurance, measured present on webOS 4.10.0 (2026-08-23: 11172/11172
 //! Hangul, 20902 Han, Kana, and — see below — no Hebrew and no Arabic).
@@ -60,22 +61,17 @@
 //! typographic compromise; an illegible ideograph is a defect, so bold runs use the regular
 //! fallback face.
 //!
-//! **RTL is out of scope.** No link of the chain has Hebrew or Arabic, and that is deliberate
-//! twice over: coverage is not support. Arabic needs joining and contextual shaping, Hebrew needs
-//! bidi reordering, and neither exists anywhere in this module — `TTF_RenderUTF8_Blended` in
-//! SDL2_ttf 2.0.x is a left-to-right advance loop with no shaper behind it. Adding a face without
-//! a shaper would turn tofu into fluent-looking WRONG text, which is harder to notice and worse to
-//! ship. `fontcov`'s `rtl_is_out_of_scope_and_stays_that_way` asserts the absence so this stays a
-//! decision rather than an oversight.
+//! **Arabic** is the one right-to-left script: [`crate::rtl`] shapes and reorders the string
+//! before the split, and the bundled subtitle face draws it. Hebrew still has no link here.
 use std::collections::hash_map::DefaultHasher;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::ffi::{CStr, CString};
 use std::hash::{Hash, Hasher};
-use std::os::raw::{c_char, c_int, c_uint, c_void};
+use std::os::raw::{c_char, c_int, c_long, c_uint, c_void};
 use std::ptr::{addr_of, addr_of_mut};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 use nj_base::surface::{LOGICAL_H as SCR_H, LOGICAL_W as SCR_W};
 use crate::overdraw::{gate, Class};
@@ -139,6 +135,11 @@ struct SdlColor {
 extern "C" {
     fn TTF_Init() -> c_int;
     fn TTF_OpenFont(file: *const c_char, ptsize: c_int) -> *mut TtfFont;
+    /// One face of a font COLLECTION — how the CJK link picks its regional glyph forms
+    /// ([`CjkFace`]). Exported on all 14 firmware inventories
+    /// (`tools/fwcompat.py --lib libSDL2_ttf-2.0.so.0 --grep '^TTF_OpenFontIndex$'`, 1.2.0 through
+    /// 11.2.0), unlike the `*32` family below.
+    fn TTF_OpenFontIndex(file: *const c_char, ptsize: c_int, index: c_long) -> *mut TtfFont;
     /// SDL's last error string — what `TTF_GetError` (a macro for this) reads after a failed
     /// `TTF_OpenFont`. Core SDL2, not SDL_ttf, so the SDL_ttf symbol warning below does not apply:
     /// `libSDL2-2.0.so.0` exports it on all 14 firmware inventories
@@ -781,9 +782,10 @@ enum Link {
     /// Inter — `appfont.ttf` / `appfont-bold.ttf`. The app's typeface, and the ONLY link with a
     /// bold companion. 2853 codepoints.
     Base = 0,
-    /// The bundled `appfont-cjk.ttf` (Noto Sans CJK KR, `tools/cut-noto-cjk.py`). 44810
-    /// codepoints: all of Hangul, Kana, Han and CJK punctuation. Shipped rather than borrowed
-    /// because a submission is graded on whichever firmware the reviewer has.
+    /// The bundled `appfont-cjk.ttc` (Noto Sans CJK, five regional faces, `tools/cut-noto-cjk.py`),
+    /// opened at the [`CjkFace`] the UI language chose. 44810 codepoints in every face: all of
+    /// Hangul, Kana, Han and CJK punctuation. Shipped rather than borrowed because a submission is
+    /// graded on whichever firmware the reviewer has.
     Cjk = 1,
     /// The television's own `DroidSansFallback.ttf`. Free insurance behind the bundled face —
     /// measured on webOS 4.10.0 as covering the same Hangul/Han/Kana ground — and it costs
@@ -794,21 +796,52 @@ enum Link {
     /// releases; we have no images for them. This is precisely why link 2 is bundled rather than
     /// borrowed — this link is a bonus that may or may not exist, and the code treats it as such.
     Sys = 2,
+    /// The bundled Noto Sans Arabic the subtitles already ship, one weight. Draws the
+    /// presentation forms [`crate::rtl`] shapes Arabic into.
+    Arabic = 3,
 }
-const CHAIN: [Link; 3] = [Link::Base, Link::Cjk, Link::Sys];
+const CHAIN: [Link; 4] = [Link::Base, Link::Cjk, Link::Arabic, Link::Sys];
 
-/// The bundled fallback face, cut by `tools/cut-noto-cjk.py` and staged beside the binary.
-const CJK_FONT: &str = "appfont-cjk.ttf";
+/// The bundled fallback collection, cut by `tools/cut-noto-cjk.py` and staged beside the binary.
+const CJK_FONT: &str = "appfont-cjk.ttc";
+
+/// Which face of [`CJK_FONT`] the CJK link opens — the regional default glyph forms for Han.
+/// The discriminants are the collection's face indices (`tools/cut-noto-cjk.py::FACES`).
+///
+/// SDL2_ttf has no shaper, so OpenType `locl` cannot choose a form; the face does, through its
+/// `cmap` (Korean and Simplified Chinese differ at 9015 codepoints). The face follows the UI
+/// language and is set once at boot, before any text is drawn ([`set_cjk_face`], `app::boot`'s
+/// `cjk_face`): Simplified Chinese takes SC, Traditional Chinese takes TC, or HK on a set whose UI
+/// region is Hong Kong or Macau. Korean is the default for every other language — upstream's
+/// choice for an LG submission, kept as is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CjkFace {
+    Korean = 0,
+    Japanese = 1,
+    SimplifiedChinese = 2,
+    TraditionalChineseTaiwan = 3,
+    TraditionalChineseHongKong = 4,
+}
+
+static CJK_FACE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(CjkFace::Korean as i32);
+
+/// Choose the CJK link's face. Boot calls this once, after the UI language resolves and before the
+/// first frame; a face already opened at some size keeps its form, so a later call would mix forms.
+pub fn set_cjk_face(face: CjkFace) {
+    CJK_FACE.store(face as i32, Ordering::Relaxed);
+}
 /// The television's pan-CJK fallback. Distinct from [`DROIDSANS`], which is the *Latin* face and a
 /// defect path: reaching this one is normal and expected on a Korean library.
 const DROIDSANS_FALLBACK: &str = "/usr/share/fonts/DroidSansFallback.ttf";
+const ARABIC_FONT: &str = "fonts/subs/NotoSansArabic-Bold.ttf";
 
 static mut FONTS_CJK: [*mut TtfFont; FONT_SLOTS] = [std::ptr::null_mut(); FONT_SLOTS];
 static mut FONTS_SYS: [*mut TtfFont; FONT_SLOTS] = [std::ptr::null_mut(); FONT_SLOTS];
+static mut FONTS_ARABIC: [*mut TtfFont; FONT_SLOTS] = [std::ptr::null_mut(); FONT_SLOTS];
 /// Per-link coverage, read from the file's cmap on FIRST NEED and never again. `None` after
 /// `COV_TRIED` means the file is absent or unreadable, i.e. the link is empty.
-static mut COV: [Option<nj_base::fontcov::Coverage>; 3] = [None, None, None];
-static mut COV_TRIED: [bool; 3] = [false; 3];
+static mut COV: [Option<nj_base::fontcov::Coverage>; 4] = [None, None, None, None];
+static mut COV_TRIED: [bool; 4] = [false; 4];
 
 /// The ONE place a link's file is named — both the coverage read and the `TTF_OpenFont` go
 /// through it, so the two can never disagree about which file a link is.
@@ -820,6 +853,7 @@ fn link_file(link: Link) -> std::path::PathBuf {
         Link::Base => nj_base::paths::in_app_dir("appfont.ttf"),
         Link::Cjk => nj_base::paths::in_app_dir(CJK_FONT),
         Link::Sys => std::path::PathBuf::from(DROIDSANS_FALLBACK),
+        Link::Arabic => nj_base::paths::in_app_dir(ARABIC_FONT),
     }
 }
 
@@ -880,6 +914,7 @@ unsafe fn link_font(link: Link, sz: c_int, bold: c_int) -> *mut TtfFont {
     let sz = sz.clamp(8, FONT_SLOTS as c_int - 1) as usize;
     let arr = match link {
         Link::Cjk => &mut *addr_of_mut!(FONTS_CJK),
+        Link::Arabic => &mut *addr_of_mut!(FONTS_ARABIC),
         _ => &mut *addr_of_mut!(FONTS_SYS),
     };
     let failed = &mut *addr_of_mut!(LINK_OPEN_FAILED);
@@ -890,13 +925,16 @@ unsafe fn link_font(link: Link, sz: c_int, bold: c_int) -> *mut TtfFont {
             failed[li][sz] = true;
             return std::ptr::null_mut();
         };
-        arr[sz] = TTF_OpenFont(c.as_ptr(), sz as c_int);
+        arr[sz] = match link {
+            Link::Cjk => TTF_OpenFontIndex(c.as_ptr(), sz as c_int, CJK_FACE.load(Ordering::Relaxed) as c_long),
+            _ => TTF_OpenFont(c.as_ptr(), sz as c_int),
+        };
         if !arr[sz].is_null() {
             // The same light-hinting contract the base face is opened under (see `font_at`).
             TTF_SetFontHinting(arr[sz], TTF_HINTING_LIGHT);
         } else {
             // Remembered, so a face that will not open is not re-opened on every text-cache miss
-            // (a 21 MB file, every frame a CJK label is uncached). Logged once per link, WITH the
+            // (a 22 MB file, every frame a CJK label is uncached). Logged once per link, WITH the
             // size and SDL's reason: issue #79's set read the CJK cmap fine (`font chain: Cjk …
             // codepoints=44810`) and still drew every CJK run as boxes, and nothing said why.
             failed[li][sz] = true;
@@ -934,9 +972,9 @@ unsafe fn run_face(link: Link, run: &str, sz: c_int, bold: c_int) -> *mut TtfFon
 }
 
 /// Per link and pixel size: `TTF_OpenFont` already failed there (see [`link_font`]).
-static mut LINK_OPEN_FAILED: [[bool; FONT_SLOTS]; 3] = [[false; FONT_SLOTS]; 3];
+static mut LINK_OPEN_FAILED: [[bool; FONT_SLOTS]; 4] = [[false; FONT_SLOTS]; 4];
 /// Per link: its open failure has been logged.
-static mut LINK_OPEN_FAIL_LOGGED: [bool; 3] = [false; 3];
+static mut LINK_OPEN_FAIL_LOGGED: [bool; 4] = [false; 4];
 
 /// **Which face draws a run whose own face will not open.** The next link down the chain that
 /// covers EVERY character of the run and whose face opens; `None` when there is none, and the run
@@ -964,7 +1002,8 @@ fn substitute_link(
 /// A string's split into single-face runs. Fixed capacity so the common path allocates nothing;
 /// a string that alternates script more than this absorbs its tail into the last run, which
 /// degrades to the pre-chain behaviour (tofu for the overflow) instead of failing.
-const MAX_RUNS: usize = 24;
+/// Arabic changes face at every space, so a long line of it needs far more runs than mixed CJK.
+const MAX_RUNS: usize = 128;
 struct Runs {
     n: usize,
     at: [(Link, usize, usize); MAX_RUNS], // (face, byte start, byte end)
@@ -975,7 +1014,7 @@ struct Runs {
 /// the untouched single-render path.
 ///
 /// The ASCII shortcut is the reason an English library pays nothing at all for this feature: it
-/// returns before any coverage is loaded, so `appfont-cjk.ttf`'s cmap is never even opened.
+/// returns before any coverage is loaded, so `appfont-cjk.ttc`'s cmap is never even opened.
 unsafe fn split_runs(s: &str) -> Option<Runs> {
     split_runs_with(s, |link, cp| link_covers(link, cp))
 }
@@ -1274,8 +1313,8 @@ unsafe fn text_tex_miss(
     // which is a worse picture but never a missing one.
     let composed = std::str::from_utf8(s_bytes)
         .ok()
-        .and_then(|st| Some((st, split_runs(st)?)))
-        .and_then(|(st, runs)| render_runs(st, &runs, sz, bold));
+        .map(crate::rtl::visual)
+        .and_then(|st| split_runs(&st).and_then(|runs| render_runs(&st, &runs, sz, bold)));
     if let Some((px, w, h)) = composed {
         let (ink_t, ink_b) = buf_ink_v(&px, w, h);
         let tex = crate::gfx::upload_rgba(0, w, h, px.as_ptr());
@@ -1463,7 +1502,7 @@ pub fn text_bounds(s: *const c_char, sz: c_int, bold: c_int) -> (f32,f32) {
             // a layout, and the fonts-fell-through-to-DroidSans failure this project has already
             // had was invisible for exactly that reason. Without a font the answer is the
             // average-advance estimate, and the fault is recorded once for the frame tail to log.
-            MEASURE_FAULT.store(true, Ordering::Relaxed);
+            MEASURE_FAULT.with(|fault| fault.set(true));
             return (unmeasured_width(CStr::from_ptr(s).to_bytes().len(), sz), sz as f32);
         }
         let text = CStr::from_ptr(s);
@@ -1478,7 +1517,8 @@ fn measure_native_bounds(s: &CStr, sz: c_int, bold: c_int) -> ((f32, f32), bool)
         let bytes = s.to_bytes();
         if let Some((st, runs)) = std::str::from_utf8(bytes)
             .ok()
-            .and_then(|st| Some((st, split_runs(st)?)))
+            .map(crate::rtl::visual)
+            .and_then(|st| split_runs(&st).map(|runs| (st, runs)))
         {
             let mut total = 0.0f32;
             let base=font_at(sz,bold);
@@ -1515,9 +1555,15 @@ fn measure_native_bounds(s: &CStr, sz: c_int, bold: c_int) -> ((f32, f32), bool)
     }
 }
 
-/// Set when a width was asked for before any font opened (or after every font failed): the
-/// restructure's `Fault::Measure`. `take_measure_fault` is read at the frame tail, which logs it once.
-static MEASURE_FAULT: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Set when a width was asked for before any font opened (or after every font failed): the
+    /// restructure's `Fault::Measure`. `take_measure_fault` is read at the frame tail, which logs it
+    /// once. Per thread, like the bounds cache (`MEASURED_BOUNDS`): text is measured only on the
+    /// render thread (the module doc; `TEXT_OK` is set by `init_text` there), which is also where
+    /// the frame tail reads it, while each host test thread sees only its own measurements, so a
+    /// parallel test measuring without a font no longer trips another test's assertion.
+    static MEASURE_FAULT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// The width a string gets with no font to measure it: half an em per byte — the average advance
 /// of a Latin face — so the layout is roughly right and visibly so, rather than collapsed.
@@ -1525,9 +1571,9 @@ fn unmeasured_width(bytes: usize, sz: c_int) -> f32 {
     bytes as f32 * sz as f32 * 0.5
 }
 
-/// Whether a measurement happened without a font since the last call (and clears it).
+/// Whether a measurement happened without a font on this thread since the last call (and clears it).
 pub fn take_measure_fault() -> bool {
-    MEASURE_FAULT.swap(false, Ordering::Relaxed)
+    MEASURE_FAULT.with(|fault| fault.replace(false))
 }
 
 /// The device / simulator `Measure` (restructure spec §4.3): synchronous, over the loaded fonts,
@@ -1613,6 +1659,28 @@ impl MeasuredBounds {
 mod measured_width_tests {
     use super::*;
     use std::cell::Cell;
+
+    /// A measurement without a font on one thread is that thread's fault alone: a host test
+    /// thread asserting it measured nothing live must not see a parallel test's fault.
+    #[test]
+    fn a_measure_fault_belongs_to_the_thread_that_measured() {
+        use std::sync::mpsc::channel;
+        take_measure_fault();
+        let (measured, wait_measured) = channel();
+        let (checked, wait_checked) = channel::<()>();
+        let other = std::thread::spawn(move || {
+            text_bounds(c"no font loaded".as_ptr(), 26, 0);
+            measured.send(()).unwrap();
+            // Read only after this thread's check below, so a shared flag would still be set then.
+            wait_checked.recv().unwrap();
+            assert!(take_measure_fault(), "the measuring thread sees its own fault");
+        });
+        wait_measured.recv().unwrap();
+        let leaked = take_measure_fault();
+        checked.send(()).unwrap();
+        assert!(!leaked, "another thread's fault leaked into this one");
+        other.join().unwrap();
+    }
 
     #[test]
     fn native_bounds_cache_keeps_mixed_font_height_and_retries_partial_runs() {
@@ -2164,11 +2232,12 @@ mod tests {
     /// The real shipped cmaps, parsed once for the whole test binary (see `fontcov::shipped`).
     /// `Link::Sys` is `None` on purpose: the television's DroidSansFallback does not exist on a
     /// build host, so this is also the "the chain is SHORT" configuration under test.
-    fn chain() -> [Option<&'static fontcov::Coverage>; 3] {
+    fn chain() -> [Option<&'static fontcov::Coverage>; 4] {
         [
             fontcov::shipped("appfont.ttf").as_ref().ok(),
-            fontcov::shipped("appfont-cjk.ttf").as_ref().ok(),
+            fontcov::shipped("appfont-cjk.ttc").as_ref().ok(),
             None,
+            fontcov::shipped("fonts/subs/NotoSansArabic-Bold.ttf").as_ref().ok(),
         ]
     }
 
@@ -2177,6 +2246,15 @@ mod tests {
         split_runs_with(s, |link, cp| {
             cov[link as usize].is_some_and(|c| c.contains(cp))
         })
+    }
+
+    /// An Arabic overview changes face at every space: it must keep every word in the Arabic face.
+    #[test]
+    fn a_long_arabic_line_stays_in_the_arabic_face() {
+        let line = crate::rtl::visual(&"كتاب ".repeat(40)).into_owned();
+        let runs = runs_of(&line);
+        assert_eq!(runs.iter().filter(|r| r.0 == Link::Arabic).count(), 40);
+        assert!(runs.iter().all(|r| r.0 != Link::Base || r.1 == " "));
     }
 
     /// Every run, as (face, the text it draws).
@@ -2204,6 +2282,7 @@ mod tests {
             Link::Sys => cjk(cp) && cp != rare as u32,
             Link::Cjk => cjk(cp),
             Link::Base => cov[Link::Base as usize].is_some_and(|c| c.contains(cp)),
+            Link::Arabic => false,
         };
         let run = "加夫列尔·加西亚·马尔克斯";
         assert_eq!(runs_of(run).len(), 5, "the transliterated name alternates CJK and the Latin middle dot");
@@ -2257,7 +2336,7 @@ mod tests {
 
     /// Anything Inter fully covers must return `None`, which is the caller's signal to take the
     /// single-render path byte for byte. This is the performance contract of the whole feature:
-    /// an English or Russian library pays nothing, and never even opens the 21 MB fallback.
+    /// an English or Russian library pays nothing, and never even opens the 22 MB fallback.
     #[test]
     fn strings_the_base_face_covers_take_the_untouched_fast_path() {
         for s in [

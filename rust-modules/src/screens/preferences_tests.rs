@@ -106,6 +106,19 @@ fn both_language_pickers_offer_the_servers_languages_and_an_empty_preference() {
     }
 }
 
+/// The server's languages follow "No preference" in the UI language's name order, the order the
+/// subtitle download languages use, whatever order the server listed them in.
+#[test]
+fn language_pickers_list_the_servers_languages_in_name_order() {
+    let culture = |code: &str, name: &str| crate::jf::preferences::Culture { code: code.into(), name: name.into() };
+    let prefs = AudioPreferences { cultures: std::sync::Arc::new(vec![
+        culture("zul", "Zulu"), culture("ewe", "Éwé"), culture("eng", "English"),
+    ]), ..Default::default() };
+    let options = field_options(PickerKind::AudioLanguage, Quality::Original, DirectPlayMode::Auto, Some(&prefs));
+    let names: Vec<&str> = options.iter().skip(1).map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["English", "Éwé", "Zulu"]);
+}
+
 /// A stored code the server no longer lists still shows, so the checked row is never missing.
 #[test]
 fn a_stored_language_the_server_does_not_list_is_still_offered() {
@@ -124,7 +137,7 @@ fn every_field_row_pushes_its_picker_and_nothing_else() {
     let mut playback = PreferencesPage::new(EntryId(0), Kind::Playback);
     let mut audio = loaded_audio_page(&account);
     for (page, fields) in [
-        (&mut playback, vec![PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::NextEpisode, PickerKind::SkipInterval]),
+        (&mut playback, vec![PickerKind::Quality, PickerKind::DirectPlay, PickerKind::SubtitleSize, PickerKind::SubtitlePosition, PickerKind::SubtitleFont, PickerKind::PlayerTitle, PickerKind::NextEpisode, PickerKind::SkipInterval]),
         (&mut audio, vec![PickerKind::AudioLanguage, PickerKind::SubtitleMode, PickerKind::SubtitleLanguage, PickerKind::DefaultAudioTrack]),
     ] {
         for field in fields {
@@ -248,4 +261,18 @@ fn an_hbr_failure_says_why() {
     assert_eq!(hbr_failure(&HbrError::NoRoot), msg::settings_playback_hbr_support_no_root());
     assert_eq!(hbr_failure(&HbrError::Download), msg::settings_playback_hbr_support_download_failed());
     assert!(hbr_failure(&HbrError::Refused("kernel 5.4".into())).contains("kernel 5.4"));
+}
+
+#[test]
+fn the_subtitle_font_picker_offers_inter_then_the_servers_files_and_keeps_an_absent_choice() {
+    let _g = nj_base::testlock::serial();
+    let values = |choice: &str| -> Vec<String> {
+        crate::player::sub_font::options(choice).into_iter().map(|(label, file)| format!("{label}={file}")).collect()
+    };
+    let inter = format!("{}=", nj_platform::i18n::msg::settings_playback_subtitle_font_default());
+    crate::player::sub_font::set_list(&[]);
+    assert_eq!(values(""), [inter.clone()]);
+    crate::player::sub_font::set_list(&["Noto.Sans.woff2"]);
+    assert_eq!(values("gone.ttf"), [inter, "Noto.Sans=Noto.Sans.woff2".into(), "gone=gone.ttf".into()]);
+    crate::player::sub_font::set_list(&[]);
 }

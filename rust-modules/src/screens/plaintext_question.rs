@@ -475,9 +475,9 @@ mod tests {
     fn every_answer_fits_its_pill_in_every_language() {
         use nj_base::fontcov::advances::ShippedMeasure;
         use crate::ui::fit::HEADROOM;
-        use nj_platform::i18n::{language_on_this_thread_for_test, msg, Preference};
+        use nj_platform::i18n::{language_on_this_thread_for_test, msg};
         let mut out = Vec::new();
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+        for language in nj_platform::i18n::SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
             let answers = [
                 msg::settings_cancel_c(),
@@ -487,6 +487,8 @@ mod tests {
                 msg::settings_login_close_c(),
                 msg::settings_playback_enable_force_c(),
                 msg::widgets_repair_action_c(),
+                msg::settings_language_restart_later_c(),
+                msg::settings_language_restart_now_c(),
                 PlaintextQuestion::verbs().0,
                 PlaintextQuestion::verbs().1,
             ];

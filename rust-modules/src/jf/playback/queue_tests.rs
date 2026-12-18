@@ -88,3 +88,35 @@ fn refreshed_neighbourhood_keeps_previous_after_next_and_marks_the_selected_row(
     assert!(missing.next.is_none());
     super::super::seat::forget(client.origin());
 }
+
+#[test]
+fn cinema_intros_keep_provider_order_and_fail_open() {
+    use crate::catalog::rendezvous_test_support::Rendezvous;
+
+    let _guard = nj_base::testlock::serial();
+    assert!(nj_net::net::global_init());
+    let server = Rendezvous::start(&[], |path| {
+        if path == format!("/Items/{}/Intros", guid(1)) {
+            serde_json::json!({"Items": [
+                {"Id": guid(4), "Name": "Welcome", "MediaSources": [{"Id": guid(5)}]}, {"Id": ""}, {"Id": guid(1)}, {"Id": guid(3)}
+            ]}).to_string()
+        } else if path == format!("/Items/{}/Intros", guid(2)) {
+            r#"{"Items":[]}"#.into()
+        } else {
+            "invalid JSON".into()
+        }
+    });
+    let client = crate::catalog::client_for(server.sid).unwrap();
+    let jf = client.jf().unwrap();
+    let key = |n| ids::rating_key(&guid(n));
+    assert!(jf.cinema_intros("").is_empty());
+    assert!(server.seen().is_empty());
+    let clips = jf.cinema_intros(&key(1));
+    assert_eq!(clips.iter().map(|c| c.rk.clone()).collect::<Vec<_>>(), [key(4), key(3)]);
+    assert_eq!(clips[0].title, "Welcome");
+    assert!(clips[0].part.contains(&guid(5)));
+    assert!(clips[1].part.is_empty());
+    assert!(jf.cinema_intros(&key(2)).is_empty());
+    assert!(jf.cinema_intros(&key(3)).is_empty());
+    assert_eq!(server.seen().len(), 3);
+}

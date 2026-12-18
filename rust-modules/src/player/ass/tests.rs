@@ -729,6 +729,62 @@ fn drawn(family: &str, body: &str) -> Vec<(i32, i32, i32, i32, Vec<u8>)> {
     frame.rects.iter().map(|r| (r.x, r.y, r.width, r.height, r.rgba.to_vec())).collect()
 }
 
+/// A server's fallback fonts are often WOFF2 (#82), which needs FreeType built with Brotli.
+/// The fixture's "A" is a solid square, so falling back to Inter cannot pass.
+#[test]
+#[ignore = "requires the pinned native host libass artifact and packaged fonts"]
+fn native_a_woff2_font_is_readable() {
+    let source = Arc::new(Source {
+        id: next_source_id(),
+        revision: 1,
+        origin: super::Origin::Authored,
+        content: Content::Script {
+            bytes: format!(
+                "{}Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{{\\an7\\pos(10,10)}}A\n",
+                HEADER.replace("Style: Default,Inter,24", "Style: Default,NjSquare,40")
+            )
+            .into_bytes()
+            .into(),
+            fonts: Arc::from([Font {
+                name: "square.woff2".into(),
+                data: Arc::from(&include_bytes!("testdata/square.woff2")[..]),
+            }]),
+        },
+    });
+    let frame = render(&mut Engine::default(), &source, 100);
+    // 800 of 1000 units at size 40 is a ~30 px square; Inter's "A" covers under 100 pixels solid.
+    let solid = frame.rects.iter().flat_map(|r| r.rgba.chunks_exact(4)).filter(|p| p[3] == 255).count();
+    assert!(solid > 700, "drew {solid} solid pixels: not the WOFF2 square");
+}
+
+/// The viewer's font (#82) takes over the captions the app styles, and only those.
+#[test]
+#[ignore = "requires the pinned native host libass artifact and packaged fonts"]
+fn native_the_chosen_font_draws_text_captions_and_leaves_authored_scripts() {
+    let font = crate::player::sub_font::install("square.woff2", include_bytes!("testdata/square.woff2"));
+    let solid = |origin| {
+        let source = Arc::new(Source {
+            id: next_source_id(),
+            revision: 1,
+            origin,
+            content: Content::Script {
+                bytes: format!("{HEADER}Dialogue: 0,0:00:00.00,0:00:02.00,Default,,0,0,0,,{{\\an7\\pos(10,10)}}A\n")
+                    .replace("Style: Default,Inter,24", "Style: Default,Inter,40")
+                    .into_bytes()
+                    .into(),
+                fonts: Arc::from([]),
+            },
+        });
+        let frame = render(&mut Engine::default(), &source, 100);
+        frame.rects.iter().flat_map(|r| r.rgba.chunks_exact(4)).filter(|p| p[3] == 255).count()
+    };
+    let style = crate::player::text_style::TextStyle { font, ..Default::default() };
+    assert!(solid(Origin::Text(style)) > 700, "a text caption is drawn in the chosen face");
+    assert!(solid(Origin::Authored) < 700, "an authored script keeps its own face");
+    assert!(solid(Origin::Text(Default::default())) < 700, "no choice is Inter");
+    crate::player::sub_font::restore("");
+}
+
 #[test]
 fn every_renderer_starts_with_inter_then_the_manifest_faces() {
     let faces = fonts::bundled(asset_dir()).expect("the bundled faces");

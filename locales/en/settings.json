@@ -47,6 +47,14 @@
     "value": "Skip the profile list when the app starts.",
     "description": "Settings, account, onboarding or privacy UI: settings.auto_sign_in.detail"
   },
+  "settings.cinema.title": {
+    "value": "Cinema Mode",
+    "description": "Cinema Mode switch in Settings: title"
+  },
+  "settings.cinema.detail": {
+    "value": "Play server intros and trailers before movies.",
+    "description": "Cinema Mode switch in Settings: detail"
+  },
   "settings.trailers.title": {
     "value": "Play trailers automatically",
     "description": "Settings, account, onboarding or privacy UI: settings.trailers.title"
@@ -649,7 +657,7 @@
     "description": "Settings, consent or sign-in UI: settings.playback.detail"
   },
   "settings.audio.title": {
-    "value": "Audio & subtitles",
+    "value": "Audio & subtitle languages",
     "description": "Settings, consent or sign-in UI: settings.audio.title"
   },
   "settings.audio.detail": {
@@ -684,9 +692,41 @@
     "value": "Extra Large",
     "description": "Subtitle size picker option: the largest client-rendered caption size."
   },
+  "settings.playback.player_title": {
+    "value": "Title during playback",
+    "description": "Playback setting: how the playing title is shown on the player controls."
+  },
+  "settings.playback.player_title.copy": {
+    "value": "Show the film's or show's logo at the top left instead of its title. Titles without a logo stay as text.",
+    "description": "Explanation under the title of the Title during playback picker."
+  },
+  "settings.playback.player_title.text": {
+    "value": "Text",
+    "description": "Picker option: the title is written as text (the default)."
+  },
+  "settings.playback.player_title.logo": {
+    "value": "Logo",
+    "description": "Picker option: the artwork logo is shown instead of the text title."
+  },
   "settings.playback.subtitle_position": {
     "value": "Subtitle position",
     "description": "Settings, consent or sign-in UI: how high above the bottom edge the client-rendered subtitle caption sits."
+  },
+  "settings.playback.subtitle_font": {
+    "value": "Subtitle font",
+    "description": "Settings, consent or sign-in UI: which font text subtitles are drawn in."
+  },
+  "settings.playback.subtitle_font.copy": {
+    "value": "The font for text subtitles, from your server's fallback fonts. Picture and styled subtitles keep their own.",
+    "description": "Explanation under the title of the Subtitle font picker. The fonts are files the server administrator offers as Jellyfin fallback fonts; PGS/VobSub picture subtitles and ASS/SSA styled subtitles are not affected."
+  },
+  "settings.playback.subtitle_font.default": {
+    "value": "Default (Inter)",
+    "description": "Subtitle font picker option: the font built into the app. Inter is a font name."
+  },
+  "settings.playback.subtitle_position.lowest": {
+    "value": "Lowest",
+    "description": "Subtitle position picker option: the caption sits at the very bottom, in the black bar under a widescreen film."
   },
   "settings.playback.subtitle_position.low": {
     "value": "Low",
@@ -744,7 +784,7 @@
   },
   "settings.audio.default_track": {
     "value": "Default audio track",
-    "description": "Settings, Audio & subtitles: row title for Jellyfin's PlayDefaultAudioTrack (play the track the file marks as default even when it is not in the preferred audio language)"
+    "description": "Settings, Audio & subtitle languages: row title for Jellyfin's PlayDefaultAudioTrack (play the track the file marks as default even when it is not in the preferred audio language)"
   },
   "settings.playback.force_body": {
     "value": "Bypasses playback compatibility checks and always uses original quality. Playback may have no sound, display incorrectly, freeze, or crash the app. Native Jelly will not automatically switch to compatible playback and may not recover gracefully.\n\nEnable this only if you understand these risks and know how to restart the app and return Direct Play to Auto.",
@@ -828,7 +868,7 @@
   },
   "settings.audio.mode_default.short": {
     "value": "As the file marks them",
-    "description": "Settings, Audio & subtitles: SHORT trailing value beside the 'Subtitles' row for the 'As the file marks them' option"
+    "description": "Settings, Audio & subtitle languages: SHORT trailing value beside the 'Subtitles' row for the 'As the file marks them' option"
   },
   "settings.audio.default_track.on": {
     "value": "Play the file's default track",
@@ -836,7 +876,7 @@
   },
   "settings.audio.default_track.on.short": {
     "value": "File's default",
-    "description": "Settings, Audio & subtitles: SHORT trailing value beside the 'Default audio track' row when it is on"
+    "description": "Settings, Audio & subtitle languages: SHORT trailing value beside the 'Default audio track' row when it is on"
   },
   "settings.audio.default_track.off": {
     "value": "Prefer my audio language",
@@ -844,7 +884,7 @@
   },
   "settings.audio.default_track.off.short": {
     "value": "My language",
-    "description": "Settings, Audio & subtitles: SHORT trailing value beside the 'Default audio track' row when it is off"
+    "description": "Settings, Audio & subtitle languages: SHORT trailing value beside the 'Default audio track' row when it is off"
   },
   "settings.audio.only_forced": {
     "value": "Only forced subtitles",
@@ -997,6 +1037,22 @@
   "settings.language.saving": {
     "value": "Saving language…",
     "description": "Settings, consent or sign-in UI: settings.language.saving"
+  },
+  "settings.language.restart_question": {
+    "value": "Restart to change the language?",
+    "description": "Title of the alert offered after a different app language was saved."
+  },
+  "settings.language.restart_body": {
+    "value": "The new language applies when Native Jelly restarts.",
+    "description": "Body of that alert: the language changes only when the app starts again."
+  },
+  "settings.language.restart_now": {
+    "value": "Restart now",
+    "description": "Button on that alert: restart the app now so the new language applies."
+  },
+  "settings.language.restart_later": {
+    "value": "Later",
+    "description": "Button on that alert: keep the current language until the next start."
   },
   "settings.audio.error_retry": {
     "value": "{reason} Select Retry.",

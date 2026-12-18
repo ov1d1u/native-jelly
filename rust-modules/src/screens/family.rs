@@ -86,7 +86,7 @@ pub(crate) enum SettingsPage {
     Preview(u8),
     /// The FIRST-RUN consent question: one stage per page, the second pushed over the first.
     ConsentStage(u8),
-    /// One playback / account preference's choice list, pushed from Playback or Audio & Subtitles.
+    /// One playback / account preference's choice list, pushed from Playback or Audio & subtitle languages.
     Picker(PickerKind),
     /// What BACK does at a root (`screens::root_back`).
     RootBack,
@@ -109,10 +109,13 @@ pub(crate) enum PickerKind {
     SubtitleLanguage,
     DefaultAudioTrack,
     InstantDpadSeeking,
+    BackHidesControls,
     EpisodeNavigation,
     DtsPassthrough,
     TruehdPassthrough,
     HbrSupport,
+    SubtitleFont,
+    PlayerTitle,
 }
 
 impl SettingsPage {
@@ -131,7 +134,7 @@ impl PickerKind {
     /// The page that lists this field (its picker is pushed from there and returns there).
     pub(crate) fn parent(self) -> SettingsPage {
         match self {
-            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::NextEpisode | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::EpisodeNavigation | PickerKind::DtsPassthrough | PickerKind::TruehdPassthrough | PickerKind::HbrSupport => SettingsPage::Playback,
+            PickerKind::Quality | PickerKind::DirectPlay | PickerKind::SubtitleSize | PickerKind::SubtitlePosition | PickerKind::NextEpisode | PickerKind::SkipInterval | PickerKind::InstantDpadSeeking | PickerKind::BackHidesControls | PickerKind::EpisodeNavigation | PickerKind::DtsPassthrough | PickerKind::TruehdPassthrough | PickerKind::HbrSupport | PickerKind::SubtitleFont | PickerKind::PlayerTitle => SettingsPage::Playback,
             PickerKind::AudioLanguage | PickerKind::SubtitleMode | PickerKind::SubtitleLanguage | PickerKind::DefaultAudioTrack => SettingsPage::AudioSubtitles,
         }
     }

@@ -87,6 +87,7 @@ pub(crate) use client::ArtFetch;
 pub(crate) use client::JsonDeadlineOutcome;
 // The one percent-encoder (RFC 3986 unreserved passthrough) — see its doc.
 pub(crate) use client::urlenc_str;
+pub(crate) use client::query_box;
 // The one link/IP ⇄ u8 encode/decode pair — shared by `Client`'s own atomics and
 // `player::report`'s packed attempt snapshot, so the two never keep a private copy each.
 pub(crate) use client::{decode_ip, decode_link, encode_ip, encode_link};
@@ -230,6 +231,7 @@ pub(crate) use servers::{
 // wire DTOs, so they are re-exported by name (route.rs names the row in `Plan`/`QueueInfo` — the
 // rest of `timeline` is reached through `Client`'s methods and needs none).
 #[allow(unused_imports)]
+pub(crate) use timeline::CinemaIntro;
 pub use timeline::{queue_index_of, QueueRow};
 // DP_AUDIO_CODECS is defined in `devcaps`, which intersects it with the device's own codec
 // table, and re-exported here — normal routing and its profile read the same codec and channel

@@ -24,6 +24,9 @@ PlxAss *plx_ass_create(const char *default_font);
 void plx_ass_destroy(PlxAss *ctx);
 int plx_ass_add_font(PlxAss *ctx, const char *name, const uint8_t *data, size_t len);
 int plx_ass_set_line_spacing(PlxAss *ctx, double spacing);
+/* After load: every style names the family of this font, which plx_ass_add_font was given
+ * before load. For the captions the app styles itself, never an authored script. */
+int plx_ass_set_family(PlxAss *ctx, const uint8_t *data, size_t len);
 int plx_ass_load(PlxAss *ctx, const uint8_t *data, size_t len, int script);
 int plx_ass_chunk(PlxAss *ctx, const uint8_t *data, size_t len,
                   int64_t start_ms, int64_t duration_ms);

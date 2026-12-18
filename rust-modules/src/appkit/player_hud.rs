@@ -28,6 +28,10 @@ fn hud_env() -> Env {
 // subtitle caption in `draw_subtitles`). Both are media chrome with their own legibility contract and
 // both are already well above the couch floor; they're named here rather than left as bare literals.
 const HUD_TITLE_SZ: i32 = 54;
+/// The playback logo ([`draw_title_art`]): where it sits, how wide it may be, and its ground.
+const ART_TOP: f32 = 60.0;
+const ART_MAX_W: f32 = 480.0;
+const ART_SCRIM_H: f32 = 260.0;
 
 /// the shared playback clock ([`crate::ui::fmt::clock`]) with the HUD's leading '-' for remaining
 fn fmt_time(ns: i64, neg: bool) -> String {
@@ -178,8 +182,12 @@ pub(crate) fn draw_subtitle_message(text: &str, hud_up: bool) {
     let cx = SCR_W * 0.5;
     // sit near the bottom normally; lift above the scrubber/tabs while the HUD is up; the viewer's
     // Position pick lifts it further still, same direction, on top of that
-    let baseline = (if hud_up { SUB_CEIL_Y } else { SUB_BASE_Y })
-        - subtitle_position_lift(crate::route::subtitle_position());
+    let position = crate::route::subtitle_position();
+    let baseline = if hud_up {
+        SUB_CEIL_Y - crate::player::text_style::position_lift_over_hud(position)
+    } else {
+        SUB_BASE_Y - subtitle_position_lift(position)
+    };
     let block_top = baseline - n * lh;
     let ink = subtitle_ink(); // white unless the viewer picked a dimmer tone (track menu)
     let outline = theme::scrim_black(0.85);
@@ -649,6 +657,7 @@ impl Controls {
             restart: visible && restart }
     }
     fn live(ps: &crate::route::PlaybackSession) -> Self {
+        if ps.cinema.is_some() { return Self::for_item(true, false, true, false); }
         let (previous, next) = crate::route::episode_neighbours(ps);
         Self::for_item(crate::route::episode_navigation() == crate::route::EpisodeNavigation::On,
             previous, next, crate::player::intended_pos_ns(ps) >= 5_000_000_000)
@@ -1522,6 +1531,17 @@ pub(crate) fn draw_scrim(p: Painter) {
     );
 }
 
+/// The playing item's logo at the top left, over its own scrim. `false` while it is not in (or the
+/// item has none), and the caller keeps the text title.
+fn draw_title_art(p: Painter, ps: &crate::route::PlaybackSession) -> bool {
+    let (sid, rk) = (crate::route::cur_sid(ps), crate::route::cur_rk(ps));
+    let Some((tex, sw, sh)) = crate::ui::tex::logo_src(sid.raw(), &rk) else { return false };
+    let (w, h) = crate::ui::hero_logo::fit(crate::ui::hero_logo::LogoRung::Compact, sw, sh, ART_MAX_W);
+    p.rect(Rect::new(0.0, 0.0, SCR_W, ART_SCRIM_H), 0.0, theme::scrim_black(0.72), theme::scrim_black(0.0), 0.0);
+    p.tex(tex, Rect::new(SB_X, ART_TOP, w, h), 0.0, theme::TEXT_PRIMARY);
+    true
+}
+
 /// The line over a transport's display title. Non-owning `*const c_char`, the `Label` rule
 /// (`ui/CLAUDE.md`): keep the `CString` (or the session's fixed buffer) alive across the draw.
 #[derive(Clone, Copy, Debug)]
@@ -1569,6 +1589,8 @@ fn draw_player_title(
     measure: &dyn nj_machine::machine::Measure,
     paused: bool,
     clock: &crate::ui::marquee::Clock,
+    // The logo stands for the title: measure as always (replay counts it), paint only the kicker.
+    art: bool,
 ) {
     let width = (right - SB_X).max(0.0);
     let _clip = crate::ui::screen::ClipScope::open_in(p, Rect::new(SB_X, 0.0, width, SCR_H));
@@ -1589,6 +1611,11 @@ fn draw_player_title(
     let full = unsafe { std::ffi::CStr::from_ptr(title) };
     let label = full.to_string_lossy();
     let full_width = measure.width(full, HUD_TITLE_SZ, true);
+    if art {
+        clock.release();
+        let _ = measure.fit_line(&label, width, HUD_TITLE_SZ, true);
+        return;
+    }
     if paused && full_width > width {
         let elapsed = clock.read(&label, &context);
         let offset = crate::ui::marquee::reveal_once(elapsed, full_width, width);
@@ -1927,6 +1954,7 @@ pub(crate) fn draw_hud(
     if transport {
         let right = title_right(slot, row, measure);
         let paused = crate::player::TX.paused.load(Relaxed);
+        let art = crate::player::title_art::logo() && draw_title_art(p, ps);
         // title block under the playbar: for an episode, "S1, E1 · Episode Name" (white) sits above the
         // SHOW title; for a movie (or any extra, trailers included), the route ctxline over the movie
         // title. (Apple-TV layout.) Gated on `is_real_episode`, not `is_episode` — a show's trailer
@@ -1949,14 +1977,14 @@ pub(crate) fn draw_hud(
             // EMPTY title line instead of skipping it, which is a real (if rare) behavior change.
             if let Ok(title) = CString::new(n.title.clone()) {
                 draw_player_title(p, Kicker::Episode(kicker.as_ptr()), title.as_ptr(),
-                    right, measure, paused, &row.title_clock);
+                    right, measure, paused, &row.title_clock, art);
             }
         } else {
             draw_player_title(
                 p,
                 Kicker::Context(crate::route::ctxline_cptr(ps)),
                 crate::route::title_cptr(ps),
-                right, measure, paused, &row.title_clock,
+                right, measure, paused, &row.title_clock, art,
             );
         }
 
@@ -2709,7 +2737,7 @@ mod tests {
     fn every_failure_row_fits_the_screen_in_every_language() {
         use nj_base::fontcov::advances::ShippedMeasure;
         use crate::ui::fit::HEADROOM;
-        use nj_platform::i18n::{language_on_this_thread_for_test, Preference};
+        use nj_platform::i18n::language_on_this_thread_for_test;
         use crate::player::FailureAction as A;
         let rows: [&[A]; 3] = [
             &[A::PlayAutomatically, A::TryAgain, A::Back],
@@ -2717,7 +2745,7 @@ mod tests {
             &[A::Repair, A::Back],
         ];
         let mut out = Vec::new();
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+        for language in nj_platform::i18n::SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
             for row in rows {
                 let labels: Vec<&'static std::ffi::CStr> = row.iter().map(|a| failure_action_label(*a)).collect();
@@ -2739,9 +2767,9 @@ mod tests {
     fn every_forced_verdict_fits_the_reason_slot_in_every_language() {
         use nj_base::fontcov::advances::ShippedMeasure;
         use crate::ui::fit::HEADROOM;
-        use nj_platform::i18n::{language_on_this_thread_for_test, msg, Preference};
+        use nj_platform::i18n::{language_on_this_thread_for_test, msg};
         let mut out = Vec::new();
-        for language in [Preference::En, Preference::Es, Preference::Be, Preference::Ru] {
+        for language in nj_platform::i18n::SHIPPED {
             let _guard = language_on_this_thread_for_test(language);
             for s in [msg::widgets_verdict_forced_no_original(), msg::widgets_verdict_forced_container(),
                 msg::widgets_verdict_forced_video(), msg::widgets_verdict_forced_audio(),

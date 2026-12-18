@@ -52,6 +52,7 @@ use crate::ui::{theme, Painter, Rect};
 
 use super::family::{form_activate, form_focus, form_right_target, inner_cx, InnerHost, SettingsPage, ALERT_GROUP};
 use super::plaintext_question::{self, AlertStep, PlaintextAlert};
+use crate::ui::decision_prompt::{DecisionPrompt, PromptStep};
 use super::registry::{word, AppFx, DirectoryLike};
 
 /// Which ceremony the surface carries.
@@ -497,7 +498,7 @@ fn mount_page(
 ///
 ///  * `RootPage` → `RootState`: the selected row's `RowKey` (identity, not position; `remembered` holds
 ///    the same keys for the root), Automatically Sign In, and trailer autoplay.
-///  * `PreferencesPage` (Playback, Audio & Subtitles): the selected field's `RowKey`, confirmed
+///  * `PreferencesPage` (Playback, Audio & subtitle languages): the selected field's `RowKey`, confirmed
 ///    values and pending/error presentation. See `screens::preferences::SHAPE`.
 ///  * `PickerPage` (one preference's choice list, `SettingsPage::Picker`): which field, the
 ///    selected option's position, the checked option, pending/error presentation and the Force
@@ -961,6 +962,7 @@ enum RootId {
     Language,
     AutoSignIn,
     TrailerAutoplay,
+    CinemaMode,
     RootBack,
     /// One server's switch. Its key is [`PLAINTEXT_KEY_BASE`] plus its position in the section
     /// ([`root_form`] assigns it); its identity is the machine, so a rebuild keeps the row.
@@ -982,6 +984,7 @@ impl FormId for RootId {
             RootId::Language => 4,
             RootId::AutoSignIn => 5,
             RootId::TrailerAutoplay => 6,
+            RootId::CinemaMode => 11,
             RootId::Privacy => 7,
             RootId::Legal => 8,
             RootId::About => 9,
@@ -1000,6 +1003,7 @@ enum Action {
     Door,
     AutoSignIn,
     TrailerAutoplay,
+    CinemaMode,
     /// A server's "connect without encryption" switch.
     Plaintext(ServerMachineId),
 }
@@ -1013,6 +1017,7 @@ pub(crate) struct RootPage {
     session_snapshot: std::sync::Arc<crate::catalog::session::Session>,
     pending_auto: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
     pending_trailer: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
+    pending_cinema: Option<(bool, nj_base::storage_worker::TypedTicket<bool>)>,
     /// The servers the signed-in account answered nj_platform::i18n::msg::settings_plaintext_question() for, then the
     /// ones discovery offers it for and nobody has answered, by row — the `(machine_id, allowed)`
     /// each switch shows.
@@ -1031,6 +1036,7 @@ struct RootState {
     sel: RowKey,
     auto_sign_in: bool,
     trailer_autoplay: bool,
+    cinema_mode: bool,
     language: nj_platform::i18n::Preference,
     /// Each unencrypted-connection switch, in row order. Written to the canon only when there is
     /// one, so every other root's digest is unchanged.
@@ -1040,6 +1046,7 @@ struct RootState {
 impl LogicalState for RootState {
     fn write(&self, w: &mut Canon) {
         w.u32(self.sel.0).bool(self.auto_sign_in).bool(self.trailer_autoplay).str(self.language.tag());
+        if self.cinema_mode { w.bool(true); }
         if !self.plaintext.is_empty() {
             w.u32(self.plaintext.len() as u32);
             for &on in &self.plaintext {
@@ -1095,6 +1102,7 @@ struct RootInputs {
     library_count: i64,
     auto_sign_in: bool,
     trailer_autoplay: bool,
+    cinema_mode: bool,
     language: nj_platform::i18n::Preference,
     /// Unencrypted-connection switches, in row order — empty when signed out or when nobody has
     /// an answered/offered plaintext question.
@@ -1169,6 +1177,15 @@ fn root_form(inputs: &RootInputs) -> Form<RootId, Action, SettingsPage> {
                 .detail(nj_platform::i18n::msg::settings_trailers_detail())
                 .toggle(inputs.trailer_autoplay),
         )
+        .item_if(
+            signed_in,
+            RootId::CinemaMode,
+            RowKind::Toggle,
+            Action::CinemaMode,
+            Row::new(nj_platform::i18n::msg::settings_cinema_title())
+                .detail(nj_platform::i18n::msg::settings_cinema_detail())
+                .toggle(inputs.cinema_mode),
+        )
         .item(
             RootId::RootBack,
             RowKind::Nav(SettingsPage::RootBack),
@@ -1235,7 +1252,7 @@ impl RootPage {
             form: FormTable::new(super::registry::BAND),
             session_watch: Default::default(),
             session_snapshot: Default::default(),
-            pending_auto: None, pending_trailer: None,
+            pending_auto: None, pending_trailer: None, pending_cinema: None,
             plaintext_rows: Vec::new(),
             pending_plaintext: None,
             alert: PlaintextAlert::new(ALERT_GROUP, super::registry::ALERT, super::registry::ALERT + 1),
@@ -1243,7 +1260,7 @@ impl RootPage {
             state: RootState {
                 sel: RowKey(0),
                 auto_sign_in: false,
-                trailer_autoplay: true,
+                trailer_autoplay: true, cinema_mode: false,
                 language: nj_platform::i18n::Preference::System,
                 plaintext: Vec::new(),
             },
@@ -1262,16 +1279,18 @@ impl RootPage {
         let signed_in = sess.account(crate::catalog::session::current().as_ref()).signed_in;
         let auto_sign_in = self.pending_auto.as_ref().map_or_else(|| sess.auto_sign_in(), |(value, _)| *value);
         let trailer_autoplay = self.pending_trailer.as_ref().map_or_else(|| sess.trailer_autoplay(), |(value, _)| *value);
+        let cinema_mode = self.pending_cinema.as_ref().map_or_else(|| sess.cinema_mode, |(value, _)| *value);
         // Several Plex Home profiles, or several Jellyfin users kept on this television: either
         // way there is a who's-watching screen for Automatically Sign In to skip.
         let multi_user = sess.home_users.len() > 1 || crate::jf::store::roster().users.len() > 1;
         self.state.auto_sign_in = auto_sign_in;
         self.state.trailer_autoplay = trailer_autoplay;
+        self.state.cinema_mode = cinema_mode;
         self.state.language = nj_platform::i18n::saved_preference();
         let plaintext = if signed_in { self.plaintext_inputs() } else { Vec::new() };
         let form = root_form(&RootInputs {
             signed_in, multi_user, library_count: directory.pinned_count() as i64,
-            auto_sign_in, trailer_autoplay, language: self.state.language, plaintext,
+            auto_sign_in, trailer_autoplay, cinema_mode, language: self.state.language, plaintext,
         });
         let keep = self.form.selected_id().cloned();
         self.form.table.compact = false;
@@ -1402,6 +1421,14 @@ impl RootPage {
                 }
                 self.rebuild(directory);
             }
+            Action::CinemaMode => {
+                let on = !self.state.cinema_mode;
+                if let Ok(ticket) = crate::catalog::session::queue_update_ticket(move |current|
+                    (current.cinema_mode != on).then(|| { let mut next = current.clone(); next.cinema_mode = on; next })) {
+                    self.pending_cinema = Some((on, ticket));
+                }
+                self.rebuild(directory);
+            }
             Action::Plaintext(ServerMachineId(machine)) => {
                 use crate::catalog::session::PlaintextChoice;
                 let Some(on) = self.plaintext_rows.iter().find(|(m, _)| *m == machine).map(|(_, on)| *on) else {
@@ -1489,7 +1516,7 @@ impl Machine<InnerHost> for RootPage {
             }
             ScreenEvent::Tick(t) => {
                 let mut landed = self.session_watch.changed();
-                for pending in [&mut self.pending_auto, &mut self.pending_trailer] {
+                for pending in [&mut self.pending_auto, &mut self.pending_trailer, &mut self.pending_cinema] {
                     if pending.as_ref().is_some_and(|(_, ticket)| !matches!(ticket.try_recv(),
                         Err(std::sync::mpsc::TryRecvError::Empty))) {
                         // Read AFTER the receipt: the worker may have installed Locked/Blocked
@@ -1659,10 +1686,11 @@ fn preference_name(preference: nj_platform::i18n::Preference) -> &'static str {
     }
 }
 
-const LANGUAGES: [nj_platform::i18n::Preference; 5] = [
+const LANGUAGES: [nj_platform::i18n::Preference; 7] = [
     nj_platform::i18n::Preference::System, nj_platform::i18n::Preference::En,
     nj_platform::i18n::Preference::Es, nj_platform::i18n::Preference::Be,
-    nj_platform::i18n::Preference::Ru,
+    nj_platform::i18n::Preference::Ru, nj_platform::i18n::Preference::ZhHans,
+    nj_platform::i18n::Preference::ZhHant,
 ];
 
 /// A Language row's identity: the preference a `Choice` row saves, or the contribution guide.
@@ -1682,6 +1710,8 @@ impl FormId for LangId {
             LangId::Choice(P::Be) => 3,
             LangId::Choice(P::Ru) => 4,
             LangId::Contribute => 5,
+            LangId::Choice(P::ZhHans) => 6,
+            LangId::Choice(P::ZhHant) => 7,
         })
     }
 }
@@ -1723,6 +1753,9 @@ struct LanguagePage {
     form: FormTable<LangId, LangAction, SettingsPage>,
     state: LanguageState,
     save: Option<(nj_platform::i18n::Preference, std::sync::mpsc::Receiver<bool>)>,
+    /// *Restart to change the language?* — offered when a pick that differs from the running
+    /// language has been SAVED; *Restart now* asks the loop to restart the app in place.
+    alert: DecisionPrompt,
 }
 
 struct LanguageState {
@@ -1731,14 +1764,17 @@ struct LanguageState {
     sel: RowKey,
     failed: bool,
     busy: bool,
+    restart_offered: bool,
 }
 
 impl LogicalState for LanguageState {
     fn write(&self, w: &mut Canon) {
-        w.u32(self.sel.0).u8(LANGUAGES.iter().position(|p| *p == self.selected).unwrap_or(0) as u8).bool(self.failed).bool(self.busy);
+        w.u32(self.sel.0).u8(LANGUAGES.iter().position(|p| *p == self.selected).unwrap_or(0) as u8).bool(self.failed).bool(self.busy)
+            .bool(self.restart_offered);
     }
     fn probe(&self, out: &mut String) {
-        out.push_str(&format!("language selected={} sel={} failed={} busy={}", self.selected.tag(), self.sel.0, self.failed, self.busy));
+        out.push_str(&format!("language selected={} sel={} failed={} busy={} restart_offered={}", self.selected.tag(), self.sel.0,
+            self.failed, self.busy, self.restart_offered));
     }
 }
 
@@ -1746,7 +1782,10 @@ impl LanguagePage {
     fn new(entry: EntryId) -> Self {
         let selected = nj_platform::i18n::saved_preference();
         let sel = LangId::Choice(selected).key();
-        let mut page = Self { entry, form: FormTable::new(super::registry::BAND), state: LanguageState { selected, sel, failed: false, busy: false }, save: None };
+        let alert = DecisionPrompt::new(ALERT_GROUP, super::registry::ALERT, super::registry::ALERT + 1,
+            nj_platform::i18n::msg::settings_language_restart_later_c(), nj_platform::i18n::msg::settings_language_restart_now_c());
+        let mut page = Self { entry, form: FormTable::new(super::registry::BAND),
+            state: LanguageState { selected, sel, failed: false, busy: false, restart_offered: false }, save: None, alert };
         page.rebuild();
         page
     }
@@ -1792,7 +1831,9 @@ impl LanguagePage {
         }
     }
 
-    fn poll_save(&mut self) -> bool {
+    /// The save's receipt, when it has landed. A saved pick that differs from the running
+    /// language offers the restart; returning to the running language has nothing to apply.
+    fn poll_save(&mut self, fx: &mut Effects<'_, InnerHost>) -> bool {
         let Some((preference, receipt)) = &self.save else { return false; };
         let success = match receipt.try_recv() {
             Ok(success) => success,
@@ -1804,13 +1845,47 @@ impl LanguagePage {
         self.state.busy = false;
         self.save = None;
         self.rebuild();
+        if success && self.pending() {
+            self.offer_restart(fx);
+        }
         true
+    }
+
+    /// Open the alert seated on *Later*, so an OK held through the save never restarts.
+    fn offer_restart(&mut self, fx: &mut Effects<'_, InnerHost>) {
+        self.alert.open(nj_platform::i18n::msg::settings_language_restart_question_c(),
+            nj_platform::i18n::msg::settings_language_restart_body());
+        self.state.restart_offered = true;
+        self.focus(fx, ALERT_GROUP);
+    }
+
+    /// Hand the engine's focus to `group`: the alert's answers, or back to the focused row.
+    fn focus(&self, fx: &mut Effects<'_, InnerHost>, group: GroupId) {
+        let focus = if group == ALERT_GROUP {
+            FocusTarget::ContainerGroup(group)
+        } else {
+            FocusTarget::Elem(FocusKey { entry: self.entry, elem: self.state.sel.0 })
+        };
+        fx.push(Fx::Deliver(MachineId::Instance(InstanceId(0)), Delivery::Screen(ScreenEvent::Enter(Enter::Fresh { focus }))));
     }
 }
 
 impl Machine<InnerHost> for LanguagePage {
     type Ev = ScreenEvent<InnerHost>;
     fn step(&mut self, ev: &Self::Ev, cx: &Cx<'_, InnerHost>, fx: &mut Effects<'_, InnerHost>) -> Handled {
+        match self.alert.step(ev, cx) {
+            PromptStep::Pass => {}
+            PromptStep::Done(handled) => return handled,
+            PromptStep::Answer(restart) => {
+                self.state.restart_offered = false;
+                if restart {
+                    fx.push(Fx::App(AppFx::Loop(super::registry::LoopReq::Restart)));
+                }
+                self.focus(fx, GroupId(0));
+                fx.invalidate(Provenance::Input);
+                return Handled::Yes;
+            }
+        }
         match ev {
             ScreenEvent::Mount => {
                 // The generic modal Enter runs before queued mount effects. Remembering a
@@ -1829,7 +1904,8 @@ impl Machine<InnerHost> for LanguagePage {
                 Handled::Yes
             }
             ScreenEvent::Tick(t) => {
-                if self.poll_save() { fx.invalidate(nj_machine::present::Provenance::Input); }
+                self.alert.update(t.dt());
+                if self.poll_save(fx) { fx.invalidate(nj_machine::present::Provenance::Input); }
                 self.form.table.update(t.dt(), RouteLayout::screen().sectioned_table().h);
                 Handled::Yes
             }
@@ -1851,7 +1927,47 @@ impl Machine<InnerHost> for LanguagePage {
     }
 }
 
-crate::focusable_via_view!(LanguagePage, InnerHost, view);
+/// The list's focus, unless the restart alert is open: then its two answers alone (§7.3 step 7).
+impl Focusable<InnerHost> for LanguagePage {
+    fn groups(&self, cx: &Cx<'_, InnerHost>, out: &mut Vec<GroupSpec>) {
+        if !self.alert.groups(out, cx.measure) {
+            Focusable::<InnerHost>::groups(&self.view(), cx, out)
+        }
+    }
+    fn group_of(&self, key: &u32, cx: &Cx<'_, InnerHost>) -> Option<GroupId> {
+        match self.alert.group_of(*key) {
+            Some(answer) => answer,
+            None => Focusable::<InnerHost>::group_of(&self.view(), key, cx),
+        }
+    }
+    fn neighbour(&self, key: FocusKey<u32>, dir: Dir, cx: &Cx<'_, InnerHost>) -> Step<u32> {
+        match self.alert.neighbour(key, dir) {
+            Some(step) => step,
+            None => Focusable::<InnerHost>::neighbour(&self.view(), key, dir, cx),
+        }
+    }
+    fn place(&self, key: &u32, cx: &Cx<'_, InnerHost>, at: At) -> Option<Placed> {
+        match self.alert.place(*key, cx.measure) {
+            Some(placed) => placed,
+            None => Focusable::<InnerHost>::place(&self.view(), key, cx, at),
+        }
+    }
+    fn reconcile(&self, want: FocusKey<u32>, cx: &Cx<'_, InnerHost>) -> FocusKey<u32> {
+        if let Some(key) = self.alert.reconcile(want) {
+            return key;
+        }
+        if self.alert.owns(want.elem) {
+            return FocusKey { entry: self.entry, elem: self.state.sel.0 };
+        }
+        Focusable::<InnerHost>::reconcile(&self.view(), want, cx)
+    }
+    fn seat(&self, g: GroupId, from: Placed, cx: &Cx<'_, InnerHost>) -> FocusKey<u32> {
+        match self.alert.seat(g, self.entry) {
+            Some(key) => key,
+            None => Focusable::<InnerHost>::seat(&self.view(), g, from, cx),
+        }
+    }
+}
 
 impl Screen<InnerHost> for LanguagePage {
     fn name(&self) -> &'static str { "language" }
@@ -1860,6 +1976,7 @@ impl Screen<InnerHost> for LanguagePage {
     fn prepare(&mut self, _b: &mut Budget, _cx: &Cx<'_, InnerHost>) {}
     fn draw(&mut self, f: &mut DrawFrame<'_, '_, InnerHost>) {
         crate::ui::screen::Part::<InnerHost>::draw(&mut self.view(), f, Rect::FULL);
+        self.alert.draw(f, self.entry);
     }
     fn render(&self) -> RenderStrategy { RenderStrategy::Page }
     fn focus_source(&self) -> FocusSource { FocusSource::Engine }

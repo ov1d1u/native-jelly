@@ -245,6 +245,18 @@ mod seam_order_tests {
             .find("nj_base::paths::app_dir_line()")
             .expect("appdir line");
         assert!(install < app_dir);
+        // A restarted process logs `restart: resumed` third, never ahead of the `install:` line
+        // a triage reader takes as the first.
+        let resumed = pre_boot.find("note_resumed()").expect("the restart's resumed line");
+        assert!(app_dir < resumed);
+        let run = source
+            .split_once("fn run_application")
+            .expect("run_application")
+            .1
+            .split_once("\n}")
+            .expect("end of run_application")
+            .0;
+        assert!(!run.contains("note_resumed"), "the resumed line belongs to the preamble");
         let body = source
             .split_once("fn enter_application")
             .expect("enter_application")
@@ -346,6 +358,50 @@ pub(crate) fn replay_budget(raw: Option<&str>) -> u32 {
             "" => 1,
             t => t.parse::<u32>().unwrap_or(1),
         },
+    }
+}
+
+/// The CJK fallback face for the resolved UI locale: Simplified Chinese gets the Simplified glyph
+/// forms, Traditional Chinese the Taiwan forms — or the Hong Kong forms on a set whose UI region is
+/// Hong Kong or Macau — and every other language keeps the Korean forms the app has always drawn
+/// (`text.rs`'s `CjkFace` says why Korean is the default).
+pub(crate) fn cjk_face(locale: &nj_platform::i18n::LocaleContext) -> nj_gfx::text::CjkFace {
+    use nj_gfx::text::CjkFace;
+    use nj_platform::i18n::Language;
+    match locale.language() {
+        Language::ZhHans => CjkFace::SimplifiedChinese,
+        Language::ZhHant if matches!(locale.ui_region(), Some("HK" | "MO")) => CjkFace::TraditionalChineseHongKong,
+        Language::ZhHant => CjkFace::TraditionalChineseTaiwan,
+        _ => CjkFace::Korean,
+    }
+}
+
+#[cfg(test)]
+mod cjk_face_tests {
+    use nj_gfx::text::CjkFace;
+    use nj_platform::i18n::{LocaleContext, Preference};
+
+    #[test]
+    fn chinese_interfaces_take_their_own_forms_and_every_other_keeps_the_korean_ones() {
+        let face = |p: Preference, ui: Option<&str>| super::cjk_face(&LocaleContext::resolve(p, ui, None, None, None));
+        for preference in nj_platform::i18n::SHIPPED {
+            let want = match preference {
+                Preference::ZhHans => CjkFace::SimplifiedChinese,
+                Preference::ZhHant => CjkFace::TraditionalChineseTaiwan,
+                _ => CjkFace::Korean,
+            };
+            assert_eq!(face(preference, None), want, "{preference:?}");
+        }
+        assert_eq!(face(Preference::System, Some("zh-TW")), CjkFace::TraditionalChineseTaiwan);
+        assert_eq!(face(Preference::System, Some("zh-HK")), CjkFace::TraditionalChineseHongKong);
+        assert_eq!(face(Preference::System, Some("zh-MO")), CjkFace::TraditionalChineseHongKong);
+        assert_eq!(face(Preference::ZhHant, Some("zh-HK")), CjkFace::TraditionalChineseHongKong);
+        assert_eq!(face(Preference::System, Some("zh-CN")), CjkFace::SimplifiedChinese);
+        // The collection's face order (`tools/cut-noto-cjk.py::FACES`), which these index.
+        assert_eq!(CjkFace::Korean as i32, 0, "face 0 is what an index-less reader (libass) opens");
+        assert_eq!(CjkFace::SimplifiedChinese as i32, 2);
+        assert_eq!(CjkFace::TraditionalChineseTaiwan as i32, 3);
+        assert_eq!(CjkFace::TraditionalChineseHongKong as i32, 4);
     }
 }
 
@@ -857,6 +913,9 @@ pub(crate) unsafe fn construct(
     // once plain and once as the app, and logs each full outcome (`toast-probe …`).
     #[cfg(feature = "devtriggers")]
     crate::dev::scenarios::toast_probe::arm_at_boot();
+    // dev: /tmp/nativejelly-restart, written while running — restart in place (`restart_watch`).
+    #[cfg(feature = "devtriggers")]
+    crate::dev::scenarios::restart_watch::arm_at_boot();
     // dev: /tmp/nativejelly-clockfact=nokey|keychanged|engaged[:<year>] — plants a wrong-clock fact
     // (`net::keypin`) so the Home/Library read-out and the toast can be looked at with no
     // television. Armed after the projection above, whose sign-out arm only clears bound hosts.
@@ -864,6 +923,10 @@ pub(crate) unsafe fn construct(
     crate::dev::scenarios::clock_fact::arm_at_boot();
     #[cfg(not(test))]
     nj_platform::i18n::initialize(session.language, controlled);
+    // The CJK fallback's regional glyph forms follow the UI language; the CJK face opens lazily,
+    // on the first Han/Kana/Hangul run, which is after this.
+    #[cfg(not(test))]
+    nj_gfx::text::set_cjk_face(cjk_face(nj_platform::i18n::current()));
     let forced_login = !controlled && crate::dev::scenarios::login_forced();
     // A kept Jellyfin sign-in boots exactly as the injected dev primary does — one server, its
     // token, no plex.tv — under its own seat. The injected token still wins, as it does over a
@@ -938,10 +1001,13 @@ pub(crate) unsafe fn construct(
     crate::route::restore_direct_play_mode(session.direct_play_mode());
     crate::route::restore_subtitle_size(session.subtitle_size());
     crate::route::restore_subtitle_position(session.subtitle_position());
+    crate::player::sub_font::restore(session.subtitle_font());
+    crate::player::title_art::restore(session.player_logo());
     crate::route::restore_next_episode_mode(session.next_episode_mode());
     crate::route::restore_skip_interval(session.skip_interval());
     crate::route::restore_root_back(session.root_back());
     crate::route::restore_instant_dpad_seeking(session.instant_dpad_seeking());
+    crate::route::restore_back_hides_controls(session.back_hides_controls());
     crate::route::restore_dts_passthrough(session.dts_passthrough());
     crate::route::restore_truehd_passthrough(session.truehd_passthrough());
     crate::route::restore_episode_navigation(session.episode_navigation());
@@ -1443,6 +1509,7 @@ pub(crate) unsafe fn construct(
         last_route_reported,
         ptr,
         menu_play_await: None,
+        deep_link: super::deep_link::take_launch(),
         prev,
         refresh_hubs_at,
         library_poll: Default::default(),

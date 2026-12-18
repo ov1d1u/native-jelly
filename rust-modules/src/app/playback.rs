@@ -538,6 +538,7 @@ pub(crate) fn commit_track(
         // live first, persisted after, nothing republished on completion (`route::select_subtitle_size`)
         TrackCommit::SubtitleSize(size) => crate::route::select_subtitle_size(size, None),
         TrackCommit::SubtitlePosition(position) => crate::route::select_subtitle_position(position, None),
+        TrackCommit::SubtitleFont(file) => crate::player::sub_font::select(file, None),
         TrackCommit::SubtitleOffset(offset) => {
             crate::player::set_subtitle_offset(offset);
             crate::route::persist_subtitle_offset(ps, offset);
@@ -758,6 +759,7 @@ pub(crate) fn exit_player(
     refresh_hubs_at: &mut u32,
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
 ) {
+    ps.cinema = None;
     crate::route::cancel_play(ps); // BACK during a load: supersede, drop the landing
     close_player_overlays(pages);
     crate::player::stop_bufferfeed(ps, pa);
@@ -797,6 +799,17 @@ pub(crate) fn finish_playback(
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
     bridge: &mut super::bridge::Bridge,
 ) -> bool {
+    if let Some(mut cinema) = ps.cinema.take() {
+        if crate::route::play_pending() { crate::route::cancel_play(ps); }
+        close_player_overlays(pages);
+        crate::player::stop_bufferfeed(ps, pa);
+        cinema.index += 1;
+        if request_cinema_item(ps, bridge, cinema) {
+            return start_playback(ps, pa, 0, Origin::Unchanged, HUD_LINGER_MS, None, pages, bridge);
+        }
+        exit_player(ps, pa, refresh_hubs_at, pages);
+        return false;
+    }
     if crate::route::next_episode_mode() != crate::route::NextEpisodeMode::Off
         && play_up_next(ps, pa, HUD_LINGER_MS, pages, bridge)
     {
@@ -898,6 +911,54 @@ pub(crate) fn play_up_next(
     // Leaving for the next episode is finishing this one (`route::scrobble_stop` takes the flag).
     ps.finished = true;
     play_queue_episode(ps, pa, hud_ms, pages, bridge, u)
+}
+
+fn cinema_item(cinema: &crate::route::Cinema) -> (&crate::catalog_fetch::PmsMovie, Option<crate::metadata::TrackChoice>) {
+    match cinema.clips.get(cinema.index) {
+        Some(clip) => (clip, None),
+        None => (&cinema.movie, cinema.tracks),
+    }
+}
+
+#[test]
+fn cinema_restores_the_selected_version_and_tracks_only_for_the_feature() {
+    let tracks = crate::metadata::TrackChoice { audio: Some(2), subtitle: Some(0) };
+    let mut cinema = crate::route::Cinema {
+        movie: std::sync::Arc::new(crate::catalog_fetch::PmsMovie {
+            rk: "movie".into(), part: "version-2".into(), ..Default::default()
+        }),
+        clips: ["intro", "trailer"].map(|rk| crate::catalog_fetch::PmsMovie {
+            rk: rk.into(), ..Default::default()
+        }).into(), index: 0, tracks: Some(tracks),
+    };
+    for rk in ["intro", "trailer"] {
+        let (item, choice) = cinema_item(&cinema);
+        assert_eq!(item.rk, rk);
+        assert!(item.part.is_empty() && choice.is_none());
+        cinema.index += 1;
+    }
+    let (item, choice) = cinema_item(&cinema);
+    assert_eq!(item.rk, "movie");
+    assert_eq!(item.part, "version-2");
+    assert_eq!(choice, Some(tracks));
+}
+
+/// Use the ordinary movie resolver for each clip. Only the feature gets the selected tracks.
+pub(super) fn request_cinema_item(
+    ps: &mut crate::route::PlaybackSession,
+    bridge: &mut super::bridge::Bridge,
+    cinema: crate::route::Cinema,
+) -> bool {
+    let sid = cinema.movie.sid;
+    let (item, tracks) = cinema_item(&cinema);
+    let context = if cinema.index < cinema.clips.len() { String::new() } else { movie_ctx(item) };
+    if !crate::route::request_play_movie_with(ps, bridge.metadata_mut(), item, &context, 0, tracks) {
+        return false;
+    }
+    bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RetirePlaying);
+    bridge.metadata_mut().run(crate::stores::metadata::MetadataCmd::RequestDetail { sid, rk: item.rk.clone() });
+    ps.cinema = (cinema.index < cinema.clips.len()).then_some(cinema);
+    true
 }
 
 /// Shared hand-off for automatic Up Next and explicit episode navigation. The owned descriptor
@@ -1135,7 +1196,9 @@ pub(crate) unsafe fn activate_player_row(
         // Recheck at activation: a queued press must not navigate an outgoing item's neighbour.
         let current = crate::appkit::player_hud::slot(ps, bridge.metadata_view());
         if !current.is_discs() || !current.enabled(btn) { return; }
-        if !forward && crate::player::intended_pos_ns(ps) >= 5_000_000_000 {
+        if forward && ps.cinema.is_some() {
+            finish_playback(ps, pa, refresh_hubs_at, pages, bridge);
+        } else if !forward && crate::player::intended_pos_ns(ps) >= 5_000_000_000 {
             request_seek(0);
             resume_if_paused(pa);
         } else if let Some(u) = crate::route::adjacent_episode(ps, forward) {

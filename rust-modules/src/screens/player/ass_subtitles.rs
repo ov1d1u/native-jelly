@@ -210,7 +210,10 @@ fn lift_dys(
         dys.fill(-1.0);
     }
     let Some(top) = moving_top(regions, dys) else { return };
-    let lift = text_style::HUD_LIFT.min(top.max(0) as f32);
+    // A placement below `Low` has that much further to rise to clear the transport.
+    let under = text_style::position_lift_over_hud(style.position)
+        - text_style::position_lift(style.position);
+    let lift = (text_style::HUD_LIFT + under).min(top.max(0) as f32);
     for dy in dys.iter_mut().filter(|d| **d != 0.0) {
         *dy = -lift;
     }

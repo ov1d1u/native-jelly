@@ -59,6 +59,12 @@ pub(super) fn execute(command: PreferenceCmd) {
                 nj_machine::idle::invalidate();
             });
         }
+        PreferenceCmd::BackHidesControls { value, reply } => {
+            let _ = nj_base::storage_worker::submit_retained(move || {
+                let _ = reply.send(crate::route::set_back_hides_controls(value));
+                nj_machine::idle::invalidate();
+            });
+        }
         PreferenceCmd::DtsPassthrough { value, reply } => {
             let _ = nj_base::storage_worker::submit_retained(move || {
                 let _ = reply.send(crate::route::set_dts_passthrough(value));
@@ -102,6 +108,12 @@ pub(super) fn execute(command: PreferenceCmd) {
         // anything is persisted and the persistence rides the storage worker on its own
         // (`route::select_subtitle_size`), so there is no outer worker submission to republish.
         PreferenceCmd::SubtitleSize { size, reply } => crate::route::select_subtitle_size(size, Some(reply)),
+        PreferenceCmd::SubtitleFont { font, reply } => {
+            crate::player::sub_font::select(font, Some(reply))
+        }
+        PreferenceCmd::PlayerTitle { logo, reply } => {
+            crate::player::title_art::select(logo, Some(reply))
+        }
         PreferenceCmd::SubtitlePosition { position, reply } => {
             crate::route::select_subtitle_position(position, Some(reply))
         }

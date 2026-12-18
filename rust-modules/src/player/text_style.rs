@@ -26,6 +26,8 @@ pub(crate) fn size_scale(size: SubtitleSize) -> f32 {
 }
 pub(crate) fn position_lift(position: SubtitlePosition) -> f32 {
     match position {
+        // Bottom margin 30: two Medium lines sit inside a 2.39:1 picture's lower bar.
+        SubtitlePosition::Lowest => -67.0,
         SubtitlePosition::Low => 0.0,
         SubtitlePosition::Middle => 160.0,
         SubtitlePosition::High => 320.0,
@@ -50,12 +52,15 @@ pub(crate) fn line_spacing(scale: f32) -> f64 {
 pub(crate) struct TextStyle {
     pub size: SubtitleSize,
     pub position: SubtitlePosition,
+    /// [`super::sub_font::current_id`]: 0 is the bundled Inter.
+    pub font: u32,
 }
 impl Default for TextStyle {
     fn default() -> Self {
         Self {
             size: SubtitleSize::Medium,
             position: SubtitlePosition::Low,
+            font: 0,
         }
     }
 }
@@ -64,9 +69,35 @@ impl TextStyle {
         Self {
             size: crate::route::subtitle_size(),
             position: crate::route::subtitle_position(),
+            font: super::sub_font::current_id(),
         }
     }
     pub(crate) fn scale(&self) -> f32 {
         size_scale(self.size)
+    }
+}
+/// The lift while the transport is up: a placement below `Low` clears it where `Low` does.
+pub(crate) fn position_lift_over_hud(position: SubtitlePosition) -> f32 {
+    position_lift(position).max(0.0)
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+
+    /// Issue #85: two Medium lines at `Lowest` start below the picture of a 2.39:1 film.
+    #[test]
+    fn lowest_fits_two_lines_in_the_widescreen_bar() {
+        let picture_bottom = (SCR_H + SCR_W / 2.39) / 2.0;
+        let top = bottom_anchor_y(SubtitlePosition::Lowest) - 2.0 * CAPTION_LINE_PITCH;
+        assert!(top >= picture_bottom, "{top} is inside the picture ({picture_bottom})");
+    }
+
+    #[test]
+    fn the_transport_lifts_lowest_as_high_as_low() {
+        assert_eq!(
+            position_lift_over_hud(SubtitlePosition::Lowest),
+            position_lift_over_hud(SubtitlePosition::Low)
+        );
     }
 }

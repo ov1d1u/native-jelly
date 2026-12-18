@@ -19,7 +19,8 @@
 # result against 14 real firmware inventories without leaving the desk.
 #
 # make          — build pkg/nativejelly
-# make setup-env— download+extract+relocate the NDK into $(WEBOS_SDK)
+# make setup-env— download+extract+relocate the NDK into $(WEBOS_SDK) (built from source
+#                 on linux-x86_64, ~35 min once; see the NDK bootstrap block)
 # make deploy   — scp binary + appinfo to the TV (rooted, root@TV)
 # make run      — launch on TV, keep alive $(RUN_SECS)s, fetch event log
 # make test     — build + deploy + run
@@ -924,19 +925,24 @@ pkg/nativejelly: $(OBJS) $(RUST_LIB) $(FFMPEG_STAGED) $(LIBASS_STAGED) $(SENTRY_
 	  $(SENTRY_UNWIND_LIB) $(LIBS_REAL) -ldl -lrt -lpthread -lm -o $@
 
 # --- NDK bootstrap -----------------------------------------------------------
-# Download + extract + relocate the webosbrew native-toolchain into $(WEBOS_SDK).
+# Download + extract + relocate the webosbrew native-toolchain into $(WEBOS_SDK), or on
+# linux-x86_64 build the same release from source.
 NDK_REL ?= webos-d7ed7ee.6
 # Host-aware asset selection. webosbrew/native-toolchain publishes exactly THREE host builds for
-# this release — darwin-arm64, darwin-x86_64, linux-aarch64 — and NO linux-x86_64. That is why CI
-# runs on `ubuntu-24.04-arm`: an x86_64 Linux runner cannot obtain this toolchain at all, and the
-# old hardcoded `darwin-$(uname -m)` name RESOLVED there (downloading a Mach-O toolchain that
-# passed the `test -x` guard below and died later with "Exec format error").
+# this release — darwin-arm64, darwin-x86_64, linux-aarch64 — and NO linux-x86_64. CI therefore
+# runs on `ubuntu-24.04-arm` and downloads the linux-aarch64 asset. On linux-x86_64 `setup-env`
+# runs ci/build-webos-ndk.sh instead: webosbrew's own CMake flow at the commit NDK_REL names, from
+# sha256-pinned sources (~35 min once, ~9 GB scratch). The old hardcoded `darwin-$(uname -m)` name
+# once RESOLVED on x86_64 Linux (downloading a Mach-O toolchain that passed the `test -x` guard
+# below and died later with "Exec format error"); every other host is refused outright.
 NDK_OS   := $(shell uname -s | tr A-Z a-z)
 NDK_HOST := $(shell uname -m)
 ifeq ($(NDK_OS),darwin)
   NDK_PLAT = darwin-$(if $(filter arm64,$(NDK_HOST)),arm64,x86_64)
 else ifeq ($(NDK_HOST),aarch64)
   NDK_PLAT = linux-aarch64
+else ifeq ($(NDK_HOST),x86_64)
+  NDK_PLAT = linux-x86_64
 else
   NDK_PLAT = UNSUPPORTED
 endif
@@ -947,6 +953,14 @@ NDK_URL = https://github.com/webosbrew/native-toolchain/releases/download/$(NDK_
 # where an unverified 156 MB download actually matters.
 NDK_SHA256_linux-aarch64 = 45a2d12ff557457d92cde4fddaa77a6f1090fca03adc43bb74397e5e0c379501
 NDK_SHA256 = $(NDK_SHA256_$(NDK_PLAT))
+# linux-x86_64 source build. The two commits are what the tags NDK_REL (webosbrew) and
+# webos-d7ed7ee (openlgtv/buildroot-nc4, which webosbrew's CMake fetches by tag) pointed at on
+# 2026-12-16; tags can move, commits cannot. NDK_TARGET_DIGEST is ci/ndk-target-manifest.py over
+# the finished SDK's sysroot, headers and GCC's C target runtime; the linux-aarch64
+# asset above has the same digest.
+NDK_SRC_COMMIT_linux-x86_64 = a2787d6c9607f70a5946454fcd06d99909a7a604
+NDK_BR_COMMIT_linux-x86_64  = 79af0e655b4ae9252a93ec55a2cd786b335c4a6c
+NDK_TARGET_DIGEST_linux-x86_64 = 452b4063972962e0094f49dbb41b2315bb4e35e03e5a6d10f842f6771a91e93d
 # Fetch this checkout's DEV telemetry credentials from GitHub into the gitignored local file.
 #
 # **GitHub is the single source of truth for every credential**, including the dev ones; the working
@@ -979,8 +993,14 @@ telemetry-local:
 
 setup-env:
 	@test "$(NDK_PLAT)" != UNSUPPORTED || { \
-	  echo "no webOS NDK published for $(NDK_OS)-$(NDK_HOST) at $(NDK_REL)."; \
-	  echo "Available: darwin-arm64, darwin-x86_64, linux-aarch64."; exit 1; }
+	  echo "no webOS NDK for $(NDK_OS)-$(NDK_HOST) at $(NDK_REL)."; \
+	  echo "Supported: darwin-arm64, darwin-x86_64, linux-aarch64 (download); linux-x86_64 (source build)."; exit 1; }
+ifeq ($(NDK_PLAT),linux-x86_64)
+	@# env -u: make exports its cross CC/AR/CFLAGS whenever the caller's shell already had them, and
+	@# the toolchain build needs the host compiler.
+	env -u CC -u AR -u CFLAGS NDK_SRC_COMMIT=$(NDK_SRC_COMMIT_linux-x86_64) NDK_BR_COMMIT=$(NDK_BR_COMMIT_linux-x86_64) \
+	  NDK_TARGET_DIGEST=$(NDK_TARGET_DIGEST_linux-x86_64) ci/build-webos-ndk.sh $(WEBOS_SDK)
+else
 	@test -x $(CC) && { echo "NDK already present at $(WEBOS_SDK)"; exit 0; } || true
 	mkdir -p $(dir $(WEBOS_SDK))
 	curl -fL --retry 3 --retry-all-errors -o $(dir $(WEBOS_SDK))/ndk.tar.bz2 "$(NDK_URL)"
@@ -989,6 +1009,7 @@ setup-env:
 	tar xjf $(dir $(WEBOS_SDK))/ndk.tar.bz2 -C $(dir $(WEBOS_SDK))
 	cd $(WEBOS_SDK) && ./relocate-sdk.sh
 	rm -f $(dir $(WEBOS_SDK))/ndk.tar.bz2
+endif
 	@echo "NDK ready: $$($(CC) --version | head -1)"
 
 # tmp+mv so deploy works while the old binary is still executing (ETXTBSY)
@@ -1030,7 +1051,7 @@ ICONS     = $(if $(filter stable,$(FLAVOR)),pkg/icon.png pkg/largeIcon.png,$(ICO
 # and in `.claude/hooks/outbound-guard.py`'s PRIVATE_FILES — it carries a live credential.
 LAB_FILES = $(if $(LAB),pkg/lab.json,)
 APP_FILES = pkg/nativejelly $(SENTRY_HANDLER) $(APPINFO) $(ICONS) pkg/splash.png \
-            pkg/appfont.ttf pkg/appfont-bold.ttf pkg/appfont-cjk.ttf pkg/OFL.txt \
+            pkg/appfont.ttf pkg/appfont-bold.ttf pkg/appfont-cjk.ttc pkg/OFL.txt \
             THIRD-PARTY-NOTICES.md LICENSING.md \
             $(LAB_FILES) \
             $(FFMPEG_STAGED) $(LIBASS_STAGED)
@@ -1059,8 +1080,9 @@ DEPLOY_FILES = $(filter-out pkg/nativejelly $(SENTRY_HANDLER) $(FFMPEG_STAGED) $
 # archive with the manifest, so a face that did not make it in fails the package, not the television.
 SUBS_FONT_DIR   = fonts/subs
 SUBS_FONT_FILES = $(sort $(wildcard pkg/fonts/subs/*.ttf)) pkg/fonts/subs/manifest.json
-# appfont-cjk.ttf is the fallback face (Noto Sans CJK KR, tools/cut-noto-cjk.py) and it is the
-# single largest thing in the package — 21 MB raw, ~11 MB of the .ipk. It is PAYLOAD, not an
+# appfont-cjk.ttc is the fallback collection (Noto Sans CJK, five regional faces sharing one set of
+# outlines, tools/cut-noto-cjk.py) and it is the single largest thing in the package — 22 MB raw,
+# ~12 MB of the .ipk. It is PAYLOAD, not an
 # optional extra: without it a Korean, Japanese or Chinese library renders as tofu end to end, and
 # the television's own DroidSansFallback is present on the sets we have measured but is not
 # something a submission can be graded against. `rust-modules/base/src/fontcov.rs`'s host gate asserts
@@ -1160,7 +1182,7 @@ deploy: pkg/nativejelly pkg/nativejelly-storage $(FFMPEG_STAGED) $(SENTRY_NATIVE
 	   $(SSH) 'chmod 644 $(APPDIR)/lab.json'; \
 	 else $(SSH) 'rm -f $(APPDIR)/lab.json'; fi
 	# The rest of the payload — appinfo, both icon sizes, the splash/launch image, the three font
-	# files (including the 21 MB CJK fallback face — unconditional now, like everything else in
+	# files (including the 22 MB CJK fallback collection — unconditional now, like everything else in
 	# this list: `verify-deploy` below is what makes a stale copy visible instead of a scp that
 	# quietly never ran), the OFL licence and the third-party notices — in ONE scp, ONE connection,
 	# from `DEPLOY_FILES`: the SAME list `ipk` stages via `cp $(APP_FILES) $(STAGE)/`. `scp` to a
@@ -1513,6 +1535,9 @@ check-python: check-localization
 	@# "neither shipped configuration", which is a SKIP, so three gates printed nothing and nobody
 	@# saw it. Free, and the one place the make-side and python-side spellings of the stamp meet.
 	python3 ci/check-package.py --selftest
+	@# The digest ci/build-webos-ndk.sh grades a source-built x86_64 NDK with must ignore ar dates and
+	@# the install path and still see content; a synthetic SDK, no NDK needed.
+	python3 ci/ndk-target-manifest.py --selftest
 	@# The restructure's structure gates (spec §15.2): greps with counted allowlists under
 	@# ci/allow/. tests/test_harness.py runs the same script; this line is the one a reader sees.
 	ci/check-deps.sh
@@ -1978,6 +2003,10 @@ FFMPEG_HOST_PREFIX = vendor/ffmpeg-prefix-host
 FFMPEG_HOST_INC    = $(FFMPEG_HOST_PREFIX)/include
 FFMPEG_HOST_NAMES  = libavutil-plx.61 libavcodec-plx.63 libavformat-plx.63 libswscale-plx.10
 FFMPEG_HOST_STAGED = $(addprefix pkg/,$(addsuffix .dylib,$(FFMPEG_HOST_NAMES)))
+FFMPEG_LINUX_HOST_STAGED = pkg/linux-host/libavutil-plx.so.61 pkg/linux-host/libavcodec-plx.so.63 \
+                           pkg/linux-host/libavformat-plx.so.63 pkg/linux-host/libswscale-plx.so.10
+# The host FFmpeg the FFmpeg-backed tests load, on the host they run on (`check-ffmpeg`).
+FFMPEG_CHECK_STAGED = $(if $(filter Darwin,$(shell uname -s)),$(FFMPEG_HOST_STAGED),$(FFMPEG_LINUX_HOST_STAGED))
 LIBASS_HOST_NAME = $(if $(filter Darwin,$(shell uname -s)),libass-plx.0.dylib,libass-plx-host.so.0)
 LIBASS_HOST_STAGED = pkg/$(LIBASS_HOST_NAME)
 
@@ -2005,8 +2034,10 @@ $(FFMPEG_HOST_STAGED): pkg/%.dylib: $(FFMPEG_HOST_INC)/libavformat/avformat.h ci
 # which decoders) is invisible to it. These tests load the host build of that same list and are
 # `#[ignore]`d in the plain suite; the first is the zlib-compressed PGS track that no configure
 # flag change may silently drop again (`ff_image_subtitle_tests.rs`); the last converts real TrueHD,
-# FLAC and LPCM to AC-3 (`ff_audio_convert_tests.rs`). macOS only, like the staging.
-check-ffmpeg: $(FFMPEG_HOST_STAGED)
+# FLAC and LPCM to AC-3 (`ff_audio_convert_tests.rs`). macOS loads the .dylib staging, Linux the
+# `pkg/linux-host/` one (`NJ_FFMPEG_DIR` names `pkg`; the loader's candidates include both). Under
+# `CI` the tests need the `ffmpeg` command line tool to write their fixtures.
+check-ffmpeg: $(FFMPEG_CHECK_STAGED)
 	cd rust-modules && CARGO_INCREMENTAL=0 NJ_FFMPEG_DIR=$(CURDIR)/pkg PATH="$$HOME/.cargo/bin:$$PATH" \
 	  cargo +$(RUST_NIGHTLY) test --lib ff::image_subtitle_tests -- --ignored
 	cd rust-modules && CARGO_INCREMENTAL=0 NJ_FFMPEG_DIR=$(CURDIR)/pkg PATH="$$HOME/.cargo/bin:$$PATH" \
@@ -2042,10 +2073,14 @@ sim-macos: $(FFMPEG_HOST_STAGED) $(LIBASS_HOST_STAGED) pkg/.ffabi-host-ok
 	  cargo build --manifest-path rust-modules/Cargo.toml --target-dir $(SIM_TDIR)$(if $(LAB),-lab,) --features hostsim$(if $(LAB), --features lab-diagnostics,) --bin nativejelly-sim
 
 # Full product replay is a renderer-backed host gate. Keep the fast unit suite usable without
-# a window system; Simulator CI runs this same driver against the simulator it just built.
+# a window system. Simulator CI's Linux job builds the simulator (`make sim-linux`) and runs this
+# same driver on that release build under a virtual display. This target replays the Linux release
+# build on Linux, and the macOS debug build on a Mac, under sandbox-exec's deny-network profile
+# (`tests/replay_fixtures.py`).
 .PHONY: check-replay
-check-replay: sim-macos
-	python3 tests/replay_fixtures.py --sim "$$SIM_MACOS_BIN_ENV"
+REPLAY_SIM_BIN = $(if $(filter Darwin,$(shell uname -s)),$$SIM_MACOS_BIN_ENV,$$SIM_LINUX_TDIR_ENV/release/nativejelly-sim)
+check-replay: $(if $(filter Darwin,$(shell uname -s)),sim-macos,sim-linux)
+	python3 tests/replay_fixtures.py --sim "$(REPLAY_SIM_BIN)"
 
 # **`make screenshots` — the documentation screenshots, regenerated.** Boots the simulator once per
 # scene in `tests/screenshots/scenes.json` against the mock server's DEMO LIBRARY (openly licensed
@@ -2087,9 +2122,6 @@ screenshots: screenshots-sim demo-library
 # Optimized Linux UI simulator. It runs natively on Linux; Windows/WSLg uses the same binary
 # through `tools/sim.ps1`. The host FFmpeg (demux only, the television's component list) is staged
 # into pkg/linux-host/ — its own directory, because the ARM libraries in pkg/ carry the same names.
-FFMPEG_LINUX_HOST_STAGED = pkg/linux-host/libavutil-plx.so.61 pkg/linux-host/libavcodec-plx.so.63 \
-                           pkg/linux-host/libavformat-plx.so.63 pkg/linux-host/libswscale-plx.so.10
-
 $(FFMPEG_LINUX_HOST_STAGED) &: $(FFMPEG_HOST_INC)/libavformat/avformat.h ci/stage-host-ffmpeg-linux.sh
 	./ci/stage-host-ffmpeg-linux.sh
 

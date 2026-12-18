@@ -599,6 +599,7 @@ fn every_style_name_a_cue_can_name_exists_in_the_header() {
         TextStyle {
             size: SubtitleSize::ExtraLarge,
             position: SubtitlePosition::High,
+            font: 0,
         },
     ] {
         let h = header(&style);
@@ -627,6 +628,7 @@ fn header_follows_the_viewers_size_and_position() {
     let h = header(&TextStyle {
         size: SubtitleSize::ExtraLarge,
         position: SubtitlePosition::High,
+        font: 0,
     });
     let default = style_lines(&h)[0]
         .trim_start_matches("Style: ")
@@ -652,6 +654,7 @@ fn header_follows_the_viewers_size_and_position() {
     let small = header(&TextStyle {
         size: SubtitleSize::Small,
         position: SubtitlePosition::Middle,
+        font: 0,
     });
     assert!(
         style_lines(&small)[0].contains(",40.16,"),
@@ -953,6 +956,7 @@ fn assemble_is_header_then_events_and_follows_the_picks() {
     let large = script.assemble(&TextStyle {
         size: SubtitleSize::Large,
         position: SubtitlePosition::High,
+        font: 0,
     });
     assert_ne!(medium, large);
     assert!(

@@ -76,6 +76,7 @@ uses `libass-plx-host.so.0`.
 | Component | Version | Licence |
 |---|---|---|
 | libass | 0.17.5 | ISC (`licenses/libass-ISC.txt`) |
+| Brotli | 1.2.1 | MIT (`licenses/Brotli.txt`); FreeType reads WOFF2 fonts with its decoder |
 | FreeType | 2.15.0 | Elected FreeType License; contributed MIT and Zlib code (`licenses/FreeType.txt`, `licenses/Zlib.txt`) |
 | FriBidi | 1.0.18 | LGPL-2.1-or-later (`licenses/LGPL-2.1.txt`) |
 | HarfBuzz | 15.0.0 | Old MIT (`licenses/HarfBuzz-Old-MIT.txt`) |
@@ -90,10 +91,10 @@ notices are retained in their licence files above.
 
 The exact upstream archives, checksums and licences are recorded in
 `ci/libass-dependencies.json`. Each versioned PlxNative source release contains all
-four archives, the facade (`src/ass.c`, `include/ass.h`), and its complete build
+five archives, the facade (`src/ass.c`, `include/ass.h`), and its complete build
 recipe (`ci/build-libass.sh`, `ci/build-libass.py`). Upstream sources are unmodified.
 The library is built without system font providers or external font-library
-dependencies. FreeType's optional external compression/image libraries are disabled;
+dependencies. Of FreeType's optional compression/image libraries only the pinned Brotli is enabled;
 HarfBuzz uses FreeType and its built-in Unicode data, without ICU or platform shapers.
 
 You may modify and rebuild the complete library, including FriBidi, using the
@@ -188,21 +189,22 @@ copyright statement declares **no Reserved Font Name**, so OFL §3 imposes no re
 family name "Inter" is retained. The fonts also carry the upstream trademark statement
 "Inter UI and Inter is a trademark of rsms."
 
-**Noto Sans CJK KR** — `appfont-cjk.ttf`
+**Noto Sans CJK KR, JP, SC, TC and HK** — `appfont-cjk.ttc`
 Copyright © 2014-2021 Adobe (https://www.adobe.com/), per the font's own name table. Version
 2.004, from `github.com/notofonts/noto-cjk` release `Sans2.004`, asset
-`Sans/Variable/TTF/NotoSansCJKkr-VF.ttf`.
+`Sans/Variable/OTC/NotoSansCJK-VF.ttf.ttc`.
 Licence: **SIL Open Font License 1.1** — the same text that ships in this package as `OFL.txt`.
 The licence body distributed with Noto CJK and the one distributed with Inter are identical; only
 their copyright headers differ, and both copyright statements are reproduced here and inside each
 font's own name table (IDs 0, 7, 13 and 14).
-*Modified*: this is a static instance cut from the variable font at weight 400, with the `GSUB`,
+*Modified*: this is a collection of five static faces cut from the variable collection at weight
+400, sharing one set of outlines and differing in `cmap` and names, with the `GSUB`,
 `GPOS`, `GDEF`, `BASE`, `DSIG`, `vhea` and `vmtx` tables removed — all of them unreadable by
 SDL2_ttf 2.0.x, which performs no shaping and no vertical layout. **No codepoint was removed**:
 all 44810 ship. The recipe is `tools/cut-noto-cjk.py`, which pins the input by sha256.
 The Reserved Font Name declared by this font's copyright statement is **"Source"** (Noto Sans CJK
 derives from Adobe's Source Han Sans), which this package does not use, so OFL §3 imposes no
-rename and the family name "Noto Sans CJK KR" is retained. The font also carries the upstream
+rename and the family names "Noto Sans CJK KR/JP/SC/TC/HK" are retained. The font also carries the upstream
 trademark statement "Source is a trademark of Adobe in the United States and/or other countries."
 
 *Why it ships:* it is the second link of the application's font fallback chain. Inter covers no
@@ -280,8 +282,9 @@ stated; election does not alter your rights under the other arms.
 | serde_json | 1.0.154 | MIT OR Apache-2.0 | Erick Tryzelaar, David Tolnay |
 | smallvec | 1.16.5 | MIT OR Apache-2.0 | Copyright (c) 2018 The Servo Project Developers |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | Copyright (c) 2017 Robert Grosse |
-| zune-core | 0.5.3 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
-| zune-jpeg | 0.5.15 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
+| unicode-bidi | 0.3.18 | MIT OR Apache-2.0 | 2015 The Rust Project Developers |
+| zune-core | 0.5.5 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
+| zune-jpeg | 0.5.17 | MIT OR Apache-2.0 OR Zlib | The zune-image developers |
 
 **MIT only — no alternative arm** (`licenses/MIT.txt`):
 
@@ -517,6 +520,7 @@ runtime notices listed below:
 | `licenses/libm.txt` | Registry libm and its upstream musl/CORE-MATH attributions (§2.4) |
 | `licenses/qrcodegen.txt` | Project Nayuki QR code generator, complete upstream MIT notice (§2.4) |
 | `licenses/Zlib.txt` | nanosvg (§2.1), FreeType's built-in gzip reader (§1.2) |
+| `licenses/Brotli.txt` | Brotli and its copyright holders (§1.2) |
 | `licenses/libass-ISC.txt` | libass (§1.2), including its copyright notice |
 | `licenses/FreeType.txt` | FreeType's elected FTL and contributed module notices (§1.2) |
 | `licenses/HarfBuzz-Old-MIT.txt` | HarfBuzz and its copyright holders (§1.2) |

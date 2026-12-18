@@ -7,7 +7,7 @@ use crate::ui::marquee::Clock;
 const FM: crate::ui::fixture::FixtureMeasure = crate::ui::fixture::FixtureMeasure;
 
 fn runs(kicker: Kicker, title: &std::ffi::CStr, right: f32, measure: &dyn Measure, paused: bool, clock: &Clock) -> Vec<TextRun> {
-    capture_runs(|| draw_player_title(Painter::recording(), kicker, title.as_ptr(), right, measure, paused, clock))
+    capture_runs(|| draw_player_title(Painter::recording(), kicker, title.as_ptr(), right, measure, paused, clock, false))
 }
 
 #[test]
@@ -92,6 +92,6 @@ fn hidden_titles_restart_and_null_titles_release_the_clock() {
     assert!(paint()[1].text.ends_with('…'));
     nj_machine::idle::frame_begin(2.0);
     capture_runs(|| draw_player_title(Painter::recording(), Kicker::Context(c"Movie".as_ptr()),
-        std::ptr::null(), right, &FM, true, &row.title_clock));
+        std::ptr::null(), right, &FM, true, &row.title_clock, false));
     assert!(paint()[1].text.ends_with('…'));
 }

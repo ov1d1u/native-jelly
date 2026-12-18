@@ -704,7 +704,7 @@ fn turning_an_unencrypted_connection_on_asks_the_shared_question_first() {
 
 fn inputs_for(signed_in: bool) -> RootInputs {
     RootInputs {
-        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true,
+        signed_in, multi_user: true, library_count: 3, auto_sign_in: false, trailer_autoplay: true, cinema_mode: false,
         language: nj_platform::i18n::Preference::System, plaintext: Vec::new(),
     }
 }
@@ -805,7 +805,7 @@ fn back_from_each_root_door_reseats_focus_on_the_same_root_id() {
 }
 
 /// A rebuild keeps focus on the row by identity; a row that disappears (sign-out drops Favorite
-/// libraries, Audio & subtitles and the switches) lands on its NEXT surviving neighbour in the
+/// libraries, Audio & subtitle languages and the switches) lands on its NEXT surviving neighbour in the
 /// old order, and the page's own state follows.
 #[test]
 fn a_rebuild_keeps_the_row_by_id_and_a_vanished_row_falls_to_its_neighbour() {

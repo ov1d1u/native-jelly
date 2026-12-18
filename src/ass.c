@@ -3,6 +3,8 @@
 #include "../include/ass.h"
 #include "ass_composite.h"
 #include <ass/ass.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
 #include <limits.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -45,7 +47,7 @@ static void quiet_message(int level, const char *format, va_list args, void *dat
     (void)level; (void)format; (void)args; (void)data;
 }
 
-unsigned plx_ass_abi_version(void) { return 3; }
+unsigned plx_ass_abi_version(void) { return 4; }
 
 void plx_ass_destroy(PlxAss *ctx)
 {
@@ -97,6 +99,32 @@ int plx_ass_add_font(PlxAss *ctx, const char *name, const uint8_t *data, size_t 
     ass_add_font(ctx->library, name, (char *)data, (int)len);
     ctx->font_bytes += len;
     return 0;
+}
+
+int plx_ass_set_family(PlxAss *ctx, const uint8_t *data, size_t len)
+{
+    if (!ctx || !ctx->track || !data || !len || len > MAX_FONT_BYTES) return -1;
+    FT_Library freetype;
+    FT_Face face;
+    int result = -1;
+    if (FT_Init_FreeType(&freetype)) return -1;
+    if (!FT_New_Memory_Face(freetype, data, (FT_Long)len, 0, &face)) {
+        if (face->family_name && *face->family_name) {
+            result = 0;
+            for (int i = 0; i < ctx->track->n_styles && !result; ++i) {
+                char *family = strdup(face->family_name);
+                if (!family) {
+                    result = -1;
+                } else {
+                    free(ctx->track->styles[i].FontName);
+                    ctx->track->styles[i].FontName = family;
+                }
+            }
+        }
+        FT_Done_Face(face);
+    }
+    FT_Done_FreeType(freetype);
+    return result;
 }
 
 int plx_ass_load(PlxAss *ctx, const uint8_t *data, size_t len, int script)

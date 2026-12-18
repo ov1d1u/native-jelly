@@ -18,7 +18,8 @@ HEADER = r'''
 #include <stdarg.h>
 typedef struct { int unused; } ASS_Library;
 typedef struct { double line_spacing; } ASS_Renderer;
-typedef struct { int track_type, n_styles, n_events; } ASS_Track;
+typedef struct { char *FontName; } ASS_Style;
+typedef struct { int track_type, n_styles, n_events; ASS_Style *styles; } ASS_Track;
 typedef struct ass_image {
     int w, h, stride;
     unsigned char *bitmap;
@@ -69,7 +70,7 @@ static ASS_Image *ass_render_frame(ASS_Renderer *r, ASS_Track *t, long long ms, 
     return input;
 }
 static PlxAss *context(void) {
-    static ASS_Track track = {1, 1, 1};
+    static ASS_Track track = {1, 1, 1, NULL};
     static ASS_Renderer renderer;
     PlxAss *ctx = calloc(1, sizeof(*ctx));
     assert(ctx);
@@ -116,7 +117,7 @@ int main(void) {
     ASS_Image sign = {12, 8, 16, masks[0], 0xff000020, 5, 6, &outline};
     input = &sign;
     PlxAss *ctx = context();
-    assert(plx_ass_abi_version() == 3);
+    assert(plx_ass_abi_version() == 4);
     assert(plx_ass_set_line_spacing(NULL, -3.5) == -1);
     assert(plx_ass_set_line_spacing(ctx, -3.5) == 0);
     assert(ctx->renderer->line_spacing == -3.5);
@@ -162,10 +163,23 @@ int main(void) {
 }
 '''
 
+# The facade reads a chosen font's family name through FreeType; nothing here calls it.
+FREETYPE = r'''
+typedef int FT_Library;
+typedef struct { char *family_name; } *FT_Face;
+typedef long FT_Long;
+static int FT_Init_FreeType(FT_Library *l) { return 1; }
+static int FT_New_Memory_Face(FT_Library l, const unsigned char *d, FT_Long n, FT_Long i, FT_Face *f) { return 1; }
+static void FT_Done_Face(FT_Face f) {}
+static void FT_Done_FreeType(FT_Library l) {}
+'''
+
 with tempfile.TemporaryDirectory(prefix='plx-ass-regions-') as directory:
     folder = Path(directory)
     (folder / 'ass').mkdir()
     (folder / 'ass' / 'ass.h').write_text(HEADER)
+    (folder / 'ft2build.h').write_text('#define FT_FREETYPE_H "freetype.h"\n')
+    (folder / 'freetype.h').write_text(FREETYPE)
     source, binary = folder / 'test.c', folder / 'test'
     source.write_text(SOURCE)
     subprocess.run([*shlex.split(os.environ.get('HOST_CC', 'cc')), '-std=gnu99', '-O2',

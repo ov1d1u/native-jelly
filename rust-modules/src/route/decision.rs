@@ -88,7 +88,17 @@ pub(crate) enum StartRefusal {
     ReleaseTimeout,
 }
 
+/// The feature and its choices survive the clips. Frame publications share the immutable data.
+#[derive(Clone)]
+pub(crate) struct Cinema {
+    pub(crate) movie: std::sync::Arc<PmsMovie>,
+    pub(crate) tracks: Option<crate::metadata::TrackChoice>,
+    pub(crate) clips: std::sync::Arc<[PmsMovie]>,
+    pub(crate) index: usize,
+}
+
 pub(crate) struct PlaybackSession {
+    pub(crate) cinema: Option<Cinema>,
     /// Frozen for one logical playback, including its retries and track changes.
     direct_play_mode: DirectPlayMode,
     /// This playback was refused by the cached device sandbox preflight. No Engine exists.
@@ -432,6 +442,7 @@ impl PlaybackSession {
     /// Nothing playing: what the module holds before the first play, and the value the static is
     /// born as. Every String empty, every id 0 or `UNSET`, both HUD buffers NUL.
     pub(crate) const IDLE: PlaybackSession = PlaybackSession {
+        cinema: None,
         direct_play_mode: DirectPlayMode::Auto,
         jail_load_blocked: false,
         native_start_refused: None,
@@ -511,6 +522,7 @@ impl PlaybackSession {
     /// it or silently dropping it.
     pub(crate) fn publication(&self) -> PlaybackSession {
         let PlaybackSession {
+            cinema,
             direct_play_mode,
             jail_load_blocked,
             native_start_refused,
@@ -571,6 +583,7 @@ impl PlaybackSession {
             open_recovery,
         } = self;
         PlaybackSession {
+            cinema: cinema.clone(),
             direct_play_mode: *direct_play_mode,
             jail_load_blocked: *jail_load_blocked,
             native_start_refused: *native_start_refused,
@@ -5743,7 +5756,7 @@ pub(crate) fn select_subtitle_size(size: SubtitleSize, reply: Option<std::sync::
 /// The client-rendered subtitle caption's vertical placement — install-wide, like
 /// [`DIRECT_PLAY_MODE`]. Only the plain-text caption draw moves with this; image (PGS/VobSub)
 /// captions and native ASS/SSA keep their own placement.
-static SUBTITLE_POSITION: AtomicU8 = AtomicU8::new(0); // SubtitlePosition::Low's index
+static SUBTITLE_POSITION: AtomicU8 = AtomicU8::new(1); // SubtitlePosition::Low's index
 
 pub(crate) fn subtitle_position() -> SubtitlePosition {
     SubtitlePosition::from_index(SUBTITLE_POSITION.load(Ordering::Relaxed))
@@ -6601,6 +6614,10 @@ fn request_play_inner(
     // until `apply_plan` replaces it, which is what lets a still-running playback keep answering
     // for itself while the next one resolves.
     { let s = &mut *ps; {
+        // A replacement play cannot inherit an interrupted pre-show.
+        if s.cinema.as_ref().is_some_and(|c| c.movie.sid != sid || c.clips.get(c.index).map(|clip| &clip.rk) != Some(rk)) {
+            s.cinema = None;
+        }
         s.request = Some(request.clone());
         s.requested_resume_ns = resume_ns;
         // SAFETY: `s.title`/`s.ctxline` are exactly the fixed C buffers `set_c` is given the length
@@ -7214,6 +7231,7 @@ fn apply_plan(ps: &mut PlaybackSession, meta: &mut crate::stores::metadata::Meta
         let now_ms = s.now_ms;
         let preview = request.as_ref().is_some_and(|r| r.preview);
         *s = PlaybackSession {
+            cinema: s.cinema.take(),
             direct_play_mode: plan.direct_play_mode,
             jail_load_blocked: false,
             native_start_refused: None,
@@ -9314,6 +9332,21 @@ pub(crate) fn set_dts_passthrough(value: DtsPassthrough) -> bool {
         .is_some_and(|write| matches!(write.classify(),
             crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
     if saved { restore_dts_passthrough(value); nj_machine::idle::invalidate(); }
+    saved
+}
+/// Cached after durable storage, like [`instant_dpad_seeking`]: the player's BACK reads it.
+static BACK_HIDES_CONTROLS: AtomicU8 = AtomicU8::new(0);
+pub(crate) fn back_hides_controls() -> BackHidesControls { BackHidesControls::from_index(BACK_HIDES_CONTROLS.load(Ordering::Relaxed)) }
+pub(crate) fn restore_back_hides_controls(value: BackHidesControls) {
+    #[cfg(test)]
+    nj_base::testlock::assert_held("playback navigation preference");
+    BACK_HIDES_CONTROLS.store(value.index(), Ordering::Relaxed);
+}
+pub(crate) fn set_back_hides_controls(value: BackHidesControls) -> bool {
+    let saved = crate::catalog::session::update_with_outcome(|s| Some(s.with_back_hides_controls(value)))
+        .is_some_and(|write| matches!(write.classify(),
+            crate::catalog::session::async_persistence::CompletionOutcome::Durable(_)));
+    if saved { restore_back_hides_controls(value); nj_machine::idle::invalidate(); }
     saved
 }
 pub(crate) fn set_instant_dpad_seeking(value: InstantDpadSeeking) -> bool {

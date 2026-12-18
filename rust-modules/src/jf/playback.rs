@@ -1297,6 +1297,23 @@ impl Jf<'_> {
         })
     }
 
+    /// Cinema Mode clips in provider order. A failed lookup leaves the feature playable.
+    /// Only use a known item key here: optional intros must never trigger a library sweep.
+    pub fn cinema_intros(&self, rk: &str) -> Vec<crate::catalog::CinemaIntro> {
+        let Some(movie) = ids::guid_of_key(rk) else { return Vec::new(); };
+        let Some(result): Option<QueryResult<BaseItemDto>> = self.get(&format!("/Items/{movie}/Intros"))
+            else { return Vec::new(); };
+        result.items.into_iter().filter_map(|item| {
+            let id = ids::normalize(&item.id);
+            if id.len() != 32 || id == movie || id == "00000000000000000000000000000000" {
+                return None;
+            }
+            let part = item.media_sources.first().filter(|s| !s.id.is_empty())
+                .map(|source| convert::part_key(&id, source)).unwrap_or_default();
+            Some(crate::catalog::CinemaIntro { rk: ids::rating_key(&id), title: item.name, part })
+        }).collect()
+    }
+
     /// A bounded episode neighbourhood in the server's series order. Every episode start
     /// refreshes it, so Previous survives Next/Up Next without retaining a stale Plex queue.
     /// A Live TV channel's queue is the server's whole channel lineup, in its order

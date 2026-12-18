@@ -596,6 +596,8 @@ pub struct Session {
     /// has no mute, so this is also the only sound control.
     #[serde(default = "default_true", deserialize_with = "de_soft_bool_on")]
     pub(crate) trailer_autoplay: bool,
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) cinema_mode: bool,
     /// **How bright the client-rendered subtitles are drawn** — white, or a rung of the grey
     /// ladder under it. Install-wide like [`Session::playback_quality`], because it answers a fact
     /// about the PANEL (an HDR picture maps graphics white to a searing level) rather than about
@@ -614,6 +616,12 @@ pub struct Session {
     /// the default for the same reason as [`Session::subtitle_size`].
     #[serde(default, deserialize_with = "de_soft_subtitle_position", skip_serializing_if = "is_default_subtitle_position")]
     pub(crate) subtitle_position: SubtitlePosition,
+    /// The server fallback font text subtitles are drawn in, by file name; empty is Inter.
+    #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "String::is_empty")]
+    pub(crate) subtitle_font: String,
+    /// The player HUD shows the item's logo at the top left instead of its title.
+    #[serde(default, deserialize_with = "de_soft_player_logo", skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) player_logo: bool,
     /// **What the player does when an episode with a successor reaches its credits** — see
     /// [`NextEpisodeMode`]. Install-wide like [`Session::playback_quality`]. Absence is
     /// Countdown, which is what every build before the field did. Skipped at the default so a
@@ -633,6 +641,10 @@ pub struct Session {
     pub(crate) root_back: RootBack,
     #[serde(default, deserialize_with = "de_soft_instant_dpad_seeking", skip_serializing_if = "is_default_instant_dpad_seeking")]
     pub(crate) instant_dpad_seeking: InstantDpadSeeking,
+    /// **What BACK does while the playback controls are on screen** — see [`BackHidesControls`].
+    /// Install-wide, skipped at the default like [`Session::skip_interval`].
+    #[serde(default, deserialize_with = "de_soft_back_hides_controls", skip_serializing_if = "is_default_back_hides_controls")]
+    pub(crate) back_hides_controls: BackHidesControls,
     /// **DTS to a receiver as IEC 61937 bursts** — see [`DtsPassthrough`]. Install-wide, skipped
     /// at the default like [`Session::skip_interval`].
     #[serde(default, deserialize_with = "de_soft_dts_passthrough", skip_serializing_if = "is_default_dts_passthrough")]
@@ -752,12 +764,18 @@ struct CanonicalSessionPreferences {
     last_hero_blur: Option<[[f32; 3]; 4]>,
     #[serde(default = "default_true", deserialize_with = "de_soft_bool_on")]
     trailer_autoplay: bool,
+    #[serde(default, deserialize_with = "de_soft_bool", skip_serializing_if = "std::ops::Not::not")]
+    cinema_mode: bool,
     #[serde(default, deserialize_with = "de_soft_subtitle_tone")]
     subtitle_tone: SubtitleTone,
     #[serde(default, deserialize_with = "de_soft_subtitle_size", skip_serializing_if = "is_default_subtitle_size")]
     subtitle_size: SubtitleSize,
     #[serde(default, deserialize_with = "de_soft_subtitle_position", skip_serializing_if = "is_default_subtitle_position")]
     subtitle_position: SubtitlePosition,
+    #[serde(default, deserialize_with = "de_soft_subtitle_font", skip_serializing_if = "String::is_empty")]
+    subtitle_font: String,
+    #[serde(default, deserialize_with = "de_soft_player_logo", skip_serializing_if = "std::ops::Not::not")]
+    player_logo: bool,
     #[serde(default, deserialize_with = "de_soft_next_episode_mode", skip_serializing_if = "is_default_next_episode_mode")]
     next_episode_mode: NextEpisodeMode,
     #[serde(default, deserialize_with = "de_soft_skip_interval", skip_serializing_if = "is_default_skip_interval")]
@@ -766,6 +784,8 @@ struct CanonicalSessionPreferences {
     root_back: RootBack,
     #[serde(default, deserialize_with = "de_soft_instant_dpad_seeking", skip_serializing_if = "is_default_instant_dpad_seeking")]
     instant_dpad_seeking: InstantDpadSeeking,
+    #[serde(default, deserialize_with = "de_soft_back_hides_controls", skip_serializing_if = "is_default_back_hides_controls")]
+    back_hides_controls: BackHidesControls,
     #[serde(default, deserialize_with = "de_soft_dts_passthrough", skip_serializing_if = "is_default_dts_passthrough")]
     dts_passthrough: DtsPassthrough,
     #[serde(default, deserialize_with = "de_soft_truehd_passthrough", skip_serializing_if = "Option::is_none")]
@@ -806,13 +826,17 @@ impl Default for CanonicalSessionPreferences {
             subtitle_offsets: Vec::new(),
             last_hero_blur: None,
             trailer_autoplay: true,
+            cinema_mode: false,
             subtitle_tone: SubtitleTone::White,
             subtitle_size: SubtitleSize::Medium,
             subtitle_position: SubtitlePosition::Low,
+            subtitle_font: String::new(),
+            player_logo: false,
             next_episode_mode: NextEpisodeMode::Countdown,
             skip_interval: SkipInterval::Seconds10,
             root_back: RootBack::PlatformHome,
             instant_dpad_seeking: InstantDpadSeeking::Off,
+            back_hides_controls: BackHidesControls::Off,
             dts_passthrough: DtsPassthrough::Off,
             truehd_passthrough: None,
             episode_navigation: EpisodeNavigation::On,
@@ -873,13 +897,17 @@ fn split_public(session: &Session) -> Result<nj_platform::storage::state::Public
         subtitle_offsets: session.subtitle_offsets.clone(),
         last_hero_blur: session.last_hero_blur,
         trailer_autoplay: session.trailer_autoplay,
+        cinema_mode: session.cinema_mode,
         subtitle_tone: session.subtitle_tone,
         subtitle_size: session.subtitle_size,
         subtitle_position: session.subtitle_position,
+        subtitle_font: session.subtitle_font.clone(),
+        player_logo: session.player_logo,
         next_episode_mode: session.next_episode_mode,
         skip_interval: session.skip_interval,
         root_back: session.root_back.clone(),
         instant_dpad_seeking: session.instant_dpad_seeking,
+        back_hides_controls: session.back_hides_controls,
         dts_passthrough: session.dts_passthrough,
         truehd_passthrough: session.truehd_passthrough,
         episode_navigation: session.episode_navigation,
@@ -952,13 +980,17 @@ pub(crate) fn join_canonical(
         subtitle_offsets: preferences.subtitle_offsets,
         last_hero_blur: preferences.last_hero_blur,
         trailer_autoplay: preferences.trailer_autoplay,
+        cinema_mode: preferences.cinema_mode,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
+        subtitle_font: preferences.subtitle_font,
+        player_logo: preferences.player_logo,
         next_episode_mode: preferences.next_episode_mode,
         skip_interval: preferences.skip_interval,
         root_back: preferences.root_back,
         instant_dpad_seeking: preferences.instant_dpad_seeking,
+        back_hides_controls: preferences.back_hides_controls,
         dts_passthrough: preferences.dts_passthrough,
         truehd_passthrough: preferences.truehd_passthrough,
         episode_navigation: preferences.episode_navigation,
@@ -990,13 +1022,17 @@ fn public_session(public: &nj_platform::storage::state::PublicPayload) -> Sessio
         subtitle_offsets: preferences.subtitle_offsets,
         last_hero_blur: preferences.last_hero_blur,
         trailer_autoplay: preferences.trailer_autoplay,
+        cinema_mode: preferences.cinema_mode,
         subtitle_tone: preferences.subtitle_tone,
         subtitle_size: preferences.subtitle_size,
         subtitle_position: preferences.subtitle_position,
+        subtitle_font: preferences.subtitle_font,
+        player_logo: preferences.player_logo,
         next_episode_mode: preferences.next_episode_mode,
         skip_interval: preferences.skip_interval,
         root_back: preferences.root_back,
         instant_dpad_seeking: preferences.instant_dpad_seeking,
+        back_hides_controls: preferences.back_hides_controls,
         dts_passthrough: preferences.dts_passthrough,
         truehd_passthrough: preferences.truehd_passthrough,
         episode_navigation: preferences.episode_navigation,
@@ -1324,6 +1360,9 @@ impl SubtitleSize {
 /// (`docs/ass-subtitles.md`).
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SubtitlePosition {
+    /// Below `Low`, for the black bar under a widescreen film (issue #85).
+    #[serde(rename = "lowest")]
+    Lowest,
     #[default]
     #[serde(rename = "low")]
     Low,
@@ -1335,7 +1374,8 @@ pub(crate) enum SubtitlePosition {
 
 impl SubtitlePosition {
     /// Every rung, lowest first — the order the picker lists them in.
-    pub(crate) const LADDER: [SubtitlePosition; 3] = [
+    pub(crate) const LADDER: [SubtitlePosition; 4] = [
+        SubtitlePosition::Lowest,
         SubtitlePosition::Low,
         SubtitlePosition::Middle,
         SubtitlePosition::High,
@@ -1348,7 +1388,7 @@ impl SubtitlePosition {
     }
 
     pub(crate) fn index(self) -> u8 {
-        Self::LADDER.iter().position(|&p| p == self).unwrap_or(0) as u8
+        Self::LADDER.iter().position(|&p| p == self).unwrap_or(1) as u8
     }
 }
 
@@ -1477,6 +1517,27 @@ fn de_soft_instant_dpad_seeking<'de, D: Deserializer<'de>>(d: D) -> Result<Insta
     Ok(serde_json::from_value(v).unwrap_or_default())
 }
 fn is_default_instant_dpad_seeking(value: &InstantDpadSeeking) -> bool { *value == InstantDpadSeeking::default() }
+
+/// **BACK over visible playback controls.** Off (the default, and every build before the option)
+/// leaves playback on BACK whatever is on screen; On spends the first BACK hiding the controls and
+/// only a BACK over bare video leaves. Unknown persisted values use the default.
+#[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum BackHidesControls {
+    #[default]
+    Off,
+    On,
+}
+impl BackHidesControls {
+    pub(crate) const LADDER: [Self; 2] = [Self::Off, Self::On];
+    pub(crate) fn from_index(i: u8) -> Self { Self::LADDER.get(i as usize).copied().unwrap_or_default() }
+    pub(crate) fn index(self) -> u8 { if self == Self::On { 1 } else { 0 } }
+}
+fn de_soft_back_hides_controls<'de, D: Deserializer<'de>>(d: D) -> Result<BackHidesControls, D::Error> {
+    let Ok(v) = serde_json::Value::deserialize(d) else { return Ok(BackHidesControls::default()); };
+    Ok(serde_json::from_value(v).unwrap_or_default())
+}
+fn is_default_back_hides_controls(value: &BackHidesControls) -> bool { *value == BackHidesControls::default() }
 
 /// Send DTS to a receiver as IEC 61937 bursts (`devcaps::set_dts_passthrough`). Off by default:
 /// the bursts are noise to anything but a DTS decoder, and only the owner knows one is attached.
@@ -2411,6 +2472,23 @@ where
     Ok(serde_json::from_value::<SubtitlePosition>(v).unwrap_or_default())
 }
 
+fn de_soft_subtitle_font<'de, D>(d: D) -> Result<String, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Ok(v) = serde_json::Value::deserialize(d) else {
+        return Ok(String::new());
+    };
+    Ok(serde_json::from_value::<String>(v).unwrap_or_default())
+}
+
+fn de_soft_player_logo<'de, D>(d: D) -> Result<bool, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    Ok(serde_json::Value::deserialize(d).ok().and_then(|v| v.as_bool()).unwrap_or(false))
+}
+
 /// `skip_serializing_if` needs a function, not just `PartialEq` with `Default::default()`.
 fn is_default_subtitle_position(position: &SubtitlePosition) -> bool {
     *position == SubtitlePosition::default()
@@ -2719,6 +2797,26 @@ impl Session {
         next
     }
 
+    pub(crate) fn subtitle_font(&self) -> &str {
+        &self.subtitle_font
+    }
+
+    pub(crate) fn with_subtitle_font(&self, font: &str) -> Self {
+        let mut next = self.clone();
+        next.subtitle_font = font.to_string();
+        next
+    }
+
+    pub(crate) fn player_logo(&self) -> bool {
+        self.player_logo
+    }
+
+    pub(crate) fn with_player_logo(&self, logo: bool) -> Self {
+        let mut next = self.clone();
+        next.player_logo = logo;
+        next
+    }
+
     pub(crate) fn next_episode_mode(&self) -> NextEpisodeMode {
         self.next_episode_mode
     }
@@ -2735,6 +2833,10 @@ impl Session {
     }
 
     pub(crate) fn instant_dpad_seeking(&self) -> InstantDpadSeeking { self.instant_dpad_seeking }
+    pub(crate) fn back_hides_controls(&self) -> BackHidesControls { self.back_hides_controls }
+    pub(crate) fn with_back_hides_controls(&self, value: BackHidesControls) -> Self {
+        let mut next = self.clone(); next.back_hides_controls = value; next
+    }
     pub(crate) fn dts_passthrough(&self) -> DtsPassthrough { self.dts_passthrough }
     pub(crate) fn with_dts_passthrough(&self, value: DtsPassthrough) -> Self {
         let mut next = self.clone(); next.dts_passthrough = value; next
@@ -4472,6 +4574,7 @@ fn prepare_load(read: &ReadState, mint: impl FnOnce() -> String) -> (Session, bo
             // Product default is on. `Default` for a bool is off, and this is the path that
             // writes the first file, so set it before that save.
             fresh.trailer_autoplay = true;
+            fresh.cinema_mode = false;
             fresh
         }
     };
@@ -6383,15 +6486,29 @@ mod server_key_pin_tests {
 mod playback_navigation_preferences_tests {
     use super::*;
     #[test]
+    fn cinema_mode_is_opt_in_and_round_trips() {
+        for json in ["{}", r#"{"cinema_mode":"unknown"}"#, r#"{"cinema_mode":null}"#] {
+            let session: Session = serde_json::from_str(json).unwrap();
+            assert!(!session.cinema_mode);
+            assert!(!serde_json::to_string(&session).unwrap().contains("cinema_mode"));
+        }
+        let session = Session { cinema_mode: true, ..Default::default() };
+        let saved = serde_json::to_string(&session).unwrap();
+        assert!(serde_json::from_str::<Session>(&saved).unwrap().cinema_mode);
+    }
+
+    #[test]
     fn defaults_omit_and_unknown_values_preserve_the_session() {
         for raw in ["null", "42", "\"future\""] {
-            let s: Session = serde_json::from_str(&format!("{{\"instant_dpad_seeking\":{raw},\"episode_navigation\":{raw}}}")).unwrap();
+            let s: Session = serde_json::from_str(&format!("{{\"instant_dpad_seeking\":{raw},\"episode_navigation\":{raw},\"back_hides_controls\":{raw}}}")).unwrap();
             assert_eq!(s.instant_dpad_seeking(), InstantDpadSeeking::Off);
+            assert_eq!(s.back_hides_controls(), BackHidesControls::Off);
             assert_eq!(s.episode_navigation(), EpisodeNavigation::On);
         }
         let s = Session::default();
         let json = serde_json::to_string(&s).unwrap();
         assert!(!json.contains("instant_dpad_seeking"));
+        assert!(!json.contains("back_hides_controls"));
         assert!(!json.contains("episode_navigation"));
     }
     #[test]
@@ -6428,11 +6545,13 @@ mod playback_navigation_preferences_tests {
     #[test]
     fn both_options_survive_public_protected_split_and_join() {
         let s = Session::default().with_instant_dpad_seeking(InstantDpadSeeking::On)
+            .with_back_hides_controls(BackHidesControls::On)
             .with_episode_navigation(EpisodeNavigation::Off);
         let (public, protected) = split_canonical(&s).unwrap();
         for restored in [join_canonical(&public, &protected).unwrap(), public_session(&public),
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap()] {
             assert_eq!(restored.instant_dpad_seeking(), InstantDpadSeeking::On);
+            assert_eq!(restored.back_hides_controls(), BackHidesControls::On);
             assert_eq!(restored.episode_navigation(), EpisodeNavigation::Off);
         }
     }

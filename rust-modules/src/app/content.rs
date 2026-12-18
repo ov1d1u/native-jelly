@@ -30,7 +30,104 @@ pub(super) fn drain_item_menu_requests<R: super::playback::PlaybackResources>(
     }
 }
 
+struct IntroLookup {
+    movie: std::sync::Arc<crate::catalog_fetch::PmsMovie>,
+    page: nj_machine::machine::InstanceId,
+    profile: u32,
+    started: u32,
+    result: std::sync::mpsc::Receiver<Vec<crate::catalog_fetch::PmsMovie>>,
+}
+
+/// Detail emits Item when the movie has no Home shelf card. Only promote the
+/// feature itself, never an extra or episode launched from the same page.
+fn cinema_movie(
+    play: &crate::screens::registry::PlayIntent,
+    detail: Option<&crate::metadata::Detail>,
+    resume_ns: i64,
+    enabled: bool,
+) -> Option<crate::catalog_fetch::PmsMovie> {
+    use crate::screens::registry::PlayIntent;
+    if !enabled || resume_ns != 0 { return None; }
+    match play {
+        PlayIntent::Movie(m) if m.kind == 0 && !m.rk.is_empty() => Some(m.clone()),
+        PlayIntent::Item { sid, rk, part, vcodec, acodec, title, context }
+            if context.is_empty() && !rk.is_empty() => {
+            let d = detail?;
+            if d.kind != "movie" || !crate::catalog::same_item((*sid, rk), (d.sid, &d.rk)) {
+                return None;
+            }
+            Some(crate::catalog_fetch::PmsMovie {
+                sid: *sid, rk: rk.clone(), part: part.clone(), title: title.clone(),
+                vcodec: vcodec.clone(), acodec: acodec.clone(), year: d.year as i32,
+                rating: d.rating.clone(), dur_ns: d.dur_ms.saturating_mul(1_000_000),
+                ..Default::default()
+            })
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn cinema_requires_an_enabled_fresh_movie_start() {
+    use crate::screens::registry::PlayIntent;
+    let mut movie = crate::catalog_fetch::PmsMovie { rk: "12".into(), ..Default::default() };
+    let play = PlayIntent::Movie(movie.clone());
+    assert!(cinema_movie(&play, None, 0, true).is_some());
+    assert!(cinema_movie(&play, None, 0, false).is_none());
+    assert!(cinema_movie(&play, None, 1, true).is_none());
+    movie.kind = 3;
+    assert!(cinema_movie(&PlayIntent::Movie(movie), None, 0, true).is_none());
+}
+
+#[test]
+fn cinema_without_a_home_card_requires_the_matching_movie_detail() {
+    use crate::catalog::ServerId;
+    let sid = ServerId::from_raw(1);
+    let play = crate::screens::registry::PlayIntent::Item {
+        sid, rk: "12".into(), title: "Film".into(), part: "version-2".into(),
+        vcodec: "hevc".into(), acodec: "aac".into(), context: String::new(),
+    };
+    let mut d = crate::metadata::Detail { sid, rk: "12".into(), kind: "movie".into(), ..Default::default() };
+    let m = cinema_movie(&play, Some(&d), 0, true).unwrap();
+    assert_eq!((m.rk.as_str(), m.part.as_str(), m.vcodec.as_str()), ("12", "version-2", "hevc"));
+    assert!(cinema_movie(&play, Some(&d), 1, true).is_none());
+    assert!(cinema_movie(&play, Some(&d), 0, false).is_none());
+    assert!(cinema_movie(&play, None, 0, true).is_none());
+    d.kind = "episode".into();
+    assert!(cinema_movie(&play, Some(&d), 0, true).is_none());
+    d.kind = "movie".into();
+    d.sid = ServerId::from_raw(2);
+    assert!(cinema_movie(&play, Some(&d), 0, true).is_none());
+    d.sid = sid;
+    d.rk = "parent".into();
+    assert!(cinema_movie(&play, Some(&d), 0, true).is_none());
+}
+
+impl IntroLookup {
+    fn begin(app: &App, play: &crate::screens::registry::PlayIntent, resume_ns: i64) -> Option<Self> {
+        let mut movie = cinema_movie(play, app.bridge.metadata_view().current(), resume_ns,
+            crate::catalog::session::peek().cinema_mode)?;
+        let page = app.pages.top_page()?;
+        let sid = crate::route::item_sid(movie.sid);
+        movie.sid = sid;
+        let movie = std::sync::Arc::new(movie);
+        let rk = movie.rk.clone();
+        let (send, result) = std::sync::mpsc::channel();
+        let profile = crate::catalog::session::current_gen();
+        let started = super::clock::now();
+        nj_base::task::spawn_small("cinema intros", move || {
+            if let Some(client) = crate::catalog::client_for(sid) {
+                let clips = client.cinema_intros(&rk).into_iter().map(|clip| crate::catalog_fetch::PmsMovie {
+                    sid, rk: clip.rk, title: clip.title, part: clip.part, ..Default::default()
+                }).collect();
+                let _ = send.send(clips);
+            }
+        }).then_some(Self { movie, page, profile, started, result })
+    }
+}
+
 struct HeldFeature {
+    intros: Option<IntroLookup>,
     play: crate::screens::registry::PlayIntent,
     resume_ns: i64,
     /// `Some` for a page navigation's own captured spot (BACK returns there); `None` for an
@@ -111,11 +208,12 @@ pub(super) fn hold_feature(
     resume_ns: i64,
     ret: Option<ReturnState<u32, PageMemory>>,
 ) {
-    hold_feature_with(play, resume_ns, ret, None);
+    hold_feature_with(None, play, resume_ns, ret, None);
 }
 
 /// [`hold_feature`] carrying the Detail page's pre-play track choice.
 fn hold_feature_with(
+    intros: Option<IntroLookup>,
     play: crate::screens::registry::PlayIntent,
     resume_ns: i64,
     ret: Option<ReturnState<u32, PageMemory>>,
@@ -123,6 +221,7 @@ fn hold_feature_with(
 ) {
     HELD_FEATURE.with(|slot| {
         *slot.borrow_mut() = Some(HeldFeature {
+            intros,
             play,
             resume_ns,
             ret,
@@ -245,6 +344,30 @@ fn drain_held_feature(app: &mut App) {
     }
     let held = HELD_FEATURE.with(|slot| slot.borrow_mut().take());
     let Some(held) = held else { return };
+    if let Some(lookup) = &held.intros {
+        // Dropping this receiver also discards any late reply after Back or profile change.
+        if mounted || app.pages.has_pending_navigation() || app.pages.top_page() != Some(lookup.page)
+            || crate::catalog::session::current_gen() != lookup.profile { return; }
+        let clips = match lookup.result.try_recv() {
+            Ok(clips) => clips,
+            Err(std::sync::mpsc::TryRecvError::Empty)
+                if super::clock::now().wrapping_sub(lookup.started) < 2000 => {
+                HELD_FEATURE.with(|slot| *slot.borrow_mut() = Some(held));
+                return;
+            }
+            Err(_) => Vec::new(),
+        };
+        if !clips.is_empty() {
+            let cinema = crate::route::Cinema {
+                movie: lookup.movie.clone(), tracks: held.tracks, clips: clips.into(), index: 0,
+            };
+            if super::playback::request_cinema_item(&mut app.player.session, &mut app.bridge, cinema) {
+                start_playback(&mut app.player.session, &mut app.adapters.player, 0,
+                    super::playback::Origin::Here, held.hud_ms, held.ret, &mut app.pages, &mut app.bridge);
+            }
+            return;
+        }
+    }
     if !request_play_intent_with(&mut app.player.session, app.bridge.metadata_mut(), &held.play, held.resume_ns, held.tracks) {
         return;
     }
@@ -532,7 +655,8 @@ pub(crate) fn content_requests(app: &mut App, fr: &Frame) {
         if app.pages.nav.input_owner() != Some(InputOwner::Entry(entry)) { continue; }
         match request {
             ContentReq::MainTab(tab) => {
-                if matches!(app.route(), AppArg::Playlists { item: None, .. } | AppArg::LiveTv { .. })
+                if matches!(app.route(), AppArg::Playlists { item: None, .. } | AppArg::LiveTv { .. }
+                    | AppArg::Favourites { .. })
                     && app.bridge.search_tab_available(tab) {
                     bridge::nav_tab(&mut app.pages, &mut app.bridge, tab, Some(HomeTab::Home), Some(ret));
                 }
@@ -560,6 +684,8 @@ pub(crate) fn content_requests(app: &mut App, fr: &Frame) {
                 bridge::nav_tab(&mut app.pages, &mut app.bridge, HomeTab::Home, Some(HomeTab::Playlists), Some(ret)),
             ContentReq::Back if matches!(app.route(), AppArg::LiveTv { .. }) =>
                 bridge::nav_tab(&mut app.pages, &mut app.bridge, HomeTab::Home, Some(HomeTab::LiveTv), Some(ret)),
+            ContentReq::Back if matches!(app.route(), AppArg::Favourites { .. }) =>
+                bridge::nav_tab(&mut app.pages, &mut app.bridge, HomeTab::Home, Some(HomeTab::Favourites), Some(ret)),
             ContentReq::Back if app.pages.nav.pending_surface().is_some() =>
                 app.pages.request_with_return(source, NavOp::Dismiss(app.pages.nav.pending_surface().unwrap()), ret),
             // The chrome question (`Nav::Back { bar }`) is not asked here any more: the container
@@ -567,8 +693,10 @@ pub(crate) fn content_requests(app: &mut App, fr: &Frame) {
             ContentReq::Back => bridge::nav_pop_with_return(&mut app.pages, ret),
             ContentReq::Play { play, resume_ns, tracks } => {
                 let mounted = bridge::player(&app.pages).is_some();
-                if !clear_engine_for_play(&mut app.player.session, &mut app.adapters.player, mounted) {
-                    hold_feature_with(play, resume_ns, Some(ret), tracks);
+                HELD_FEATURE.with(|slot| *slot.borrow_mut() = None);
+                let intros = IntroLookup::begin(app, &play, resume_ns);
+                if !clear_engine_for_play(&mut app.player.session, &mut app.adapters.player, mounted) || intros.is_some() {
+                    hold_feature_with(intros, play, resume_ns, Some(ret), tracks);
                     continue;
                 }
                 // The PAGE decided which item; the LOOP performs the request, because

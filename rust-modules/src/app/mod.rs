@@ -126,6 +126,7 @@ pub(crate) mod input;
 pub(crate) mod bridge;
 pub(crate) mod chrome;
 pub(crate) mod content;
+pub(crate) mod deep_link;
 pub(crate) mod run;
 use self::boot::*;
 use self::events::*;
@@ -155,6 +156,7 @@ extern "C" {
     fn SDL_PollEvent(event: *mut c_void) -> c_int;
     fn SDL_PushEvent(event: *const c_void) -> c_int;
     fn SDL_GL_SwapWindow(win: *mut c_void);
+    fn SDL_RaiseWindow(win: *mut c_void);
     fn SDL_Quit();
     // The system on-screen keyboard. A PLAIN link, not `dynlib!`, and the rule in `dynlib.rs` is
     // why: that module is for libraries whose SONAME moves, and this is stock public SDL2 API —
@@ -292,6 +294,8 @@ pub(crate) struct App {
     /// already finished by then). See `input::menu_play_tick`, driven every frame beside
     /// `pump_detail()` (`app/run.rs`).
     pub(crate) menu_play_await: Option<MenuPlayAwait>,
+    /// The item a launcher asked to open (`deep_link`), until Home is up to open it.
+    pub(crate) deep_link: Option<deep_link::Pending>,
     pub(crate) prev: u32,
     pub(crate) refresh_hubs_at: u32,
     /// Noticing a library change on the server (`stores::library_poll`), stepped every frame.
@@ -442,6 +446,8 @@ fn pre_boot_diagnostics() -> crate::telemetry::native::Guard {
     // every document that tells a human to read the first line to learn which install wrote a log
     // means the `install:` one.
     log(&nj_base::paths::app_dir_line());
+    // A process the in-place restart started says so third, after the two lines above.
+    nj_platform::tv::home::note_resumed();
     // Before the crash backend is armed, identify the firmware it would need to report. Sentry's
     // scope is snapshotted into the crash event file during `telemetry::boot`; probing afterwards
     // leaves only `Linux 4.4.84`, which does not distinguish webOS releases at all. This reads one
@@ -518,6 +524,11 @@ unsafe fn run_and_shutdown(mut app: App) -> c_int {
             // the telemetry guard is the one thing left whose `Drop` a clean exit runs, so it is
             // dropped here (no firmware involved).
             drop(app.telemetry_guard.take());
+            // Not restarted: the new image would boot while that worker's firmware call was cut
+            // off mid-way. Ending the process is the conservative answer; the viewer relaunches.
+            if nj_platform::tv::home::restart_requested() {
+                log("restart: skipped, a worker is still inside firmware; exiting instead");
+            }
             nj_base::process::exit_now(code)
         }
     }
@@ -578,12 +589,17 @@ fn enter_application(pms_host: *const c_char, pms_port: c_int) -> Result<App,c_i
 /// It never returns: every exit ends in [`nj_base::process::exit_now`], so the process never
 /// reaches libc `exit` and OpenSSL's atexit cleanup cannot run under a live curl worker. The `App`
 /// is dropped with its GL context still current, before context/window teardown.
+///
+/// A requested restart (`tv::home::request_restart`) happens at the very end, after the clean
+/// teardown has released the player, GL, SDL and the telemetry backend: the process image is
+/// replaced in place, and only a failed replacement reaches the exit.
 pub(crate) fn run_application(pms_host: *const c_char, pms_port: c_int) -> ! {
     let app = match enter_application(pms_host,pms_port) {
         Ok(app) => app,
         Err(code) => nj_base::process::exit_now(code),
     };
     let code = unsafe { run_and_shutdown(app) };
+    nj_platform::tv::home::restart_if_requested();
     nj_base::process::exit_now(code)
 }
 
