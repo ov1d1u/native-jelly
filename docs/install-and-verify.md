@@ -2,6 +2,24 @@
 
 Native Jelly is not yet available in the LG Content Store. You can install it on a regular LG webOS TV using LG's Developer Mode and a computer. **No root is required.**
 
+## Install this fork
+
+This fork has its own Homebrew Channel repository. The official catalogue's **Native Jelly** is the upstream app, without this fork's changes.
+
+1. On your TV, open **Homebrew Channel** and go to **Settings → Repositories**.
+2. Add this address:
+
+   ```
+   https://raw.githubusercontent.com/ov1d1u/native-jelly/homebrew/apps.json
+   ```
+
+3. Go back to the app list, open **Native Jelly (fork)**, and check that its version contains `+fork`, for example `0.13.0+fork.3`.
+4. Select **Install**. The fork and the upstream app share one app ID, so installing either one replaces the other.
+
+To update, open **Native Jelly (fork)** again and install the newer version; it does not update on its own. Do not update from the official **Native Jelly** entry, which would put the upstream app back.
+
+If you do not have Homebrew Channel yet, follow the rest of this guide as far as [installing Homebrew Channel](#option-b--install-homebrew-channel-then-native-jelly), then return here.
+
 ## Already have Homebrew Channel?
 
 Native Jelly is in the official Homebrew Channel catalogue, so there is nothing to add: open **Homebrew Channel** on your TV, find **Native Jelly** in the app list, and select **Install**. Then [open Native Jelly and sign in](#4-open-native-jelly-and-sign-in).

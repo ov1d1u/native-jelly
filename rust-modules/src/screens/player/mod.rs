@@ -350,7 +350,9 @@ impl PlayerScreen {
         match g {
             GROUP_REPAIR => self.repair_alert.is_open() && self.repair_alert.settled(),
             GROUP_FAILURE => !self.repair_alert.visible() && player_hud::failure_row_drawn(self.busy),
-            GROUP_SCRUB | GROUP_ROW => hud_drawn && !failed && self.transport,
+            GROUP_SCRUB => hud_drawn && !failed && self.transport,
+            // …and the row alone while a Skip pill stands over the bare video (`skip_alone`).
+            GROUP_ROW => (hud_drawn && !failed && self.transport) || (!hud_drawn && self.skip_may_stand_alone()),
             GROUP_TABS => hud_drawn && !failed,
             _ => false,
         }
@@ -429,7 +431,9 @@ impl PlayerScreen {
         ));
         mix(match self.slot {
             ControlSlot::Discs(c) => 1 | (c.fingerprint() << 8),
-            ControlSlot::Skip(_) => 2,
+            // the kind too: a Skip pill now stands over the bare video, where an intro pill
+            // turning into a credits pill is the only thing in the frame that changed
+            ControlSlot::Skip(pr) => 2 | ((pr.kind as u64) << 8),
             ControlSlot::UpNext(_) => 3,
         });
         mix(match crate::appkit::player_hud::busy(ps) {
@@ -463,6 +467,34 @@ impl PlayerScreen {
             self.hud.dismissed = true;
         }
         self.hud_policy = policy;
+    }
+
+    /// **May the Skip pill stand alone over the video?** Everything [`Self::skip_alone`] asks
+    /// except whether the transport is drawn: a Skip offer is in the row, the middle is the
+    /// transport's (no Info card or Chapters strip), no surface sits where the row would (the
+    /// Timing capsule), and neither a failure read-out nor the repair alert owns the frame. Up
+    /// Next never stands alone — its countdown already holds the transport up while it runs.
+    fn skip_may_stand_alone(&self) -> bool {
+        matches!(self.slot, ControlSlot::Skip(_))
+            && self.transport
+            && self.hud_policy != HudPolicy::Hidden
+            && !player_hud::readout_owns_frame(self.busy)
+            && !self.repair_alert.visible()
+    }
+
+    /// **Is the Skip pill standing alone over the bare video this frame?** A Skip Intro / Skip
+    /// Credits segment keeps its pill on screen for its whole length: with the transport up it is
+    /// the control row's occupant as ever, and once the transport hides it slides down to the
+    /// bottom of the screen (`TransportRow::skip_y`), drawn focused (it is the one thing OK acts on then), clickable, and pressed by OK instead of
+    /// play/pause — see [`Self::key_ok`].
+    pub(crate) fn skip_alone(&self, ps: &crate::route::PlaybackSession, now: u32) -> bool {
+        self.skip_may_stand_alone() && !self.hud_drawn(ps, now)
+    }
+
+    /// The Skip pill's state on screen: `None` while none is drawn, else whether it stands alone.
+    fn skip_on_screen(&self, ps: &crate::route::PlaybackSession, now: u32) -> Option<bool> {
+        let hud_drawn = self.hud_drawn(ps, now);
+        (matches!(self.slot, ControlSlot::Skip(_)) && self.group_drawn(GROUP_ROW, hud_drawn)).then_some(!hud_drawn)
     }
 
     /// Does the caption block lift clear of the transport this frame? While the transport is up,
@@ -590,6 +622,8 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
                 if !self.slot.enabled(self.hud.nav.btn) { self.hud.nav.btn = self.slot.primary_btn(); }
                 self.row
                     .step(self.slot, self.hud.nav.focus, self.hud.nav.btn, tick.dt(), tick.ms);
+                let skip = self.skip_on_screen(H::session(cx), tick.ms);
+                self.row.step_skip(skip, tick.dt());
                 // …and the Up Next countdown, which arms on APPEARANCE and is dropped with the
                 // segment. Stepped for the whole route, not per-overlay: the countdown must keep
                 // running whichever panel is up (`up_next::tick`).
@@ -818,6 +852,10 @@ impl PlayerScreen {
             Self::ask(fx, PlayerReq::Transport(None));
             return Handled::Yes;
         };
+        if elem == ELEM_ROW_BASE && self.skip_alone(ps, now) {
+            self.press_lone_skip(fx);
+            return Handled::Yes;
+        }
         // A click on a control is a fresh interaction with the transport, exactly as a key is: it
         // re-arms the linger. Without it a pointer that had rested still for most of the 4.5 s
         // could click a disc whose deferred press (~210 ms) then committed AFTER the auto-hide had
@@ -981,9 +1019,20 @@ impl PlayerScreen {
             // by `PlayerOverlayScreen::key` before this screen ever sees the press, since the
             // overlay is a SURFACE and owns input while it is up) both perform the same ritual
             // `key_back`/the Stop arm did.
+            //
+            // One exception, by the viewer's choice (Settings → Playback → Back hides controls):
+            // a BACK over a transport they could SEE is spent hiding it, and only a BACK over bare
+            // video leaves. Never STOP, and never when the hide could not take: while a load
+            // spinner holds the transport up through a dismissal (`hud_visible`), a BACK that hid
+            // nothing would look like a dead key. A seek's spinner does yield to a dismissal
+            // (`seek_jump::seek_stays_hidden`), so there the BACK hides like anywhere else.
             Key::Stop | Key::Back => {
                 if edge == Edge::Down {
-                    Self::ask(fx, PlayerReq::Exit);
+                    if matches!(key, Key::Back) && self.back_hides_transport(ps, now) {
+                        self.hide_on_back(fx);
+                    } else {
+                        Self::ask(fx, PlayerReq::Exit);
+                    }
                 }
                 Handled::Yes
             }
@@ -1014,6 +1063,42 @@ impl PlayerScreen {
         }
     }
 
+    /// Does this BACK hide the transport rather than leave? Only with the option On, only if the
+    /// transport was on screen when the key went down (`visible_at_press`, sampled before the
+    /// press cleared any dismissal), and only if a dismissal would actually take it down now.
+    fn back_hides_transport(&self, ps: &crate::route::PlaybackSession, now: u32) -> bool {
+        crate::route::back_hides_controls() == crate::route::BackHidesControls::On
+            && self.hud.visible_at_press
+            && !input::hud_visible(ps, now, 0, false, true)
+    }
+
+    /// BACK's hide: a released tap still inside its debounce is a seek the viewer already chose,
+    /// so it lands now rather than leaving with the transport; then the transport goes down. A
+    /// preview whose key is still held was never chosen and is abandoned with it.
+    fn hide_on_back<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
+        if self.scrub.commit_at != 0 && self.scrub.ns >= 0 {
+            nj_base::eventlog::log(&format!("scrub: tap commit on hide {}s", self.scrub.ns / 1_000_000_000));
+            self.commit_scrub(fx);
+        }
+        self.dismiss_transport();
+    }
+
+    /// **The one spelling of "take the transport down by hand"** — UP off the control row, BACK
+    /// (with the option On), an immediate jump and a press of the lone Skip pill all end here. Retire the whole scrub gesture
+    /// (preview, ramp and any pending tap commit: a caller that wants a pending tap to land, as
+    /// BACK does, commits it first), park the ring on the scrubber, drop the linger, and dismiss
+    /// until a bound key raises it again. One body so the sites cannot drift: they had, three
+    /// copies disagreeing about whether a pending tap commit survived.
+    pub(crate) fn dismiss_transport(&mut self) {
+        self.scrub.ns = -1;
+        self.scrub.disengage();
+        self.scrub.commit_at = 0;
+        self.hud.nav.focus = 0;
+        self.hud.until = 0;
+        self.hud.dismissed = true;
+        nj_machine::idle::invalidate();
+    }
+
     /// **OK, off a panel** — the deferred press for the control row (`PlayerReq::ArmControlRow`,
     /// which the loop's existing commit-frame dispatch resolves through `activate_player_row`), the
     /// immediate tabs-row overlay open, or — everywhere else, exactly as the old ladder's `else`
@@ -1033,10 +1118,27 @@ impl PlayerScreen {
             if let Some(kind) = kind {
                 Self::ask(fx, PlayerReq::OpenOverlay(kind));
             }
+        } else if !vis && self.skip_may_stand_alone() {
+            // The transport was hidden, so the one control on screen was the lone Skip pill
+            // (`skip_alone`): OK presses it, through the same deferred row press a focused pill
+            // takes, and the transport stays down — skipping is not a reason to cover the film.
+            self.press_lone_skip(fx);
+            return;
         } else {
             Self::ask(fx, PlayerReq::Transport(None));
         }
         self.hud.extend(now, input::HUD_LINGER_MS);
+        self.publish();
+    }
+
+    /// Press the lone Skip pill, by OK or by a click. The dismissal is renewed, not merely left
+    /// alone: the press that got here has cleared it, and a linger still running (or a pause)
+    /// would bring the transport up under the press.
+    fn press_lone_skip<H: AppLike>(&mut self, fx: &mut Effects<'_, H>) {
+        self.dismiss_transport();
+        self.hud.nav.focus = 1;
+        self.hud.nav.btn = 0;
+        Self::ask(fx, PlayerReq::ArmControlRow);
         self.publish();
     }
 
@@ -1063,15 +1165,15 @@ impl PlayerScreen {
                 _ => {}
             }
         }
-        if self.hud.nav.focus != 0 || hide {
+        if hide {
+            self.dismiss_transport();
+            return;
+        }
+        if self.hud.nav.focus != 0 {
             self.scrub.ns = -1;
             self.scrub.disengage();
         }
-        if hide {
-            self.hud.dismissed = true;
-        } else {
-            self.hud.extend(now, input::HUD_LINGER_MS);
-        }
+        self.hud.extend(now, input::HUD_LINGER_MS);
     }
 
     /// A FRESH LEFT/RIGHT press: port of `key_scrub`'s `ScrubPress` dispatch. It commits NOTHING —
@@ -1503,10 +1605,16 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Screen<H> for Playe
         // what the element means — including the scrubber, whose meaning needs the click's `x`
         // and so cannot be carried by a bare `ScreenEvent::Activate` at all.
         let hud_drawn = self.hud_drawn(ps, now);
+        if let Some(alone) = self.skip_on_screen(ps, now) {
+            self.row.settle_skip(alone);
+        }
         if hud_drawn {
             self.draw_hud(ps, now, f.measure, H::metadata(f.cx));
         } else {
             self.row.reset_title();
+            if let (true, ControlSlot::Skip(pr)) = (self.skip_alone(ps, now), self.slot) {
+                crate::appkit::skip_pill::draw_alone(&mut self.row, pr, f.measure);
+            }
         }
         // The read-out is NOT transport chrome — it is drawn whether or not the HUD is up, so a
         // terminal `Error` (which is not `is_busy()`, so it does not pin the HUD) keeps its message
@@ -2004,6 +2112,7 @@ mod step_ladder_tests {
             page.slot = slot;
             page.busy = busy;
             page.transport = true;
+            page.hud.until = 1_001; // the transport really is up, with its linger nearly spent
             let cx = cx();
             let mut f = DrawFrame::new(&cx, crate::ui::Painter::root());
             page.record_stops(&mut f, true);
@@ -2506,6 +2615,233 @@ mod scrub_ownership_tests {
         page.transport_reset(false);
         assert!(seeks(key(&mut page, SDLK_RIGHT, Edge::Down, 2_000).1).is_empty());
         assert!(page.scrub.reveal);
+    }
+
+    /// **BACK over visible controls follows the Playback option** (Settings → Playback → "Back
+    /// hides controls"). Off, the default: BACK leaves even with the transport on screen, as every
+    /// build before the option did. On: the first BACK only hides the transport; the next BACK,
+    /// over bare video, leaves. STOP always leaves, and so does a BACK while a load spinner holds
+    /// the transport up (here, Buffering with no seek in flight) — hiding cannot take then
+    /// (`hud_visible`), and a BACK that did nothing visible would trap the viewer in a stall.
+    #[test]
+    fn back_hides_visible_controls_only_when_the_option_is_on() {
+        use crate::route::BackHidesControls;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        struct Restore(BackHidesControls);
+        impl Drop for Restore { fn drop(&mut self) { crate::route::restore_back_hides_controls(self.0); } }
+        let _restore = Restore(crate::route::back_hides_controls());
+        let cx = cx();
+        let ps = TestHost::session(&cx);
+        let shown = || { let mut page = page_on_the_bar(); page.hud.until = 60_000; page };
+
+        crate::route::restore_back_hides_controls(BackHidesControls::Off);
+        let mut page = shown();
+        assert_eq!(key_w(&mut page, 0, WCODE_BACK, Edge::Down, 1_000).1, vec![PlayerReq::Exit],
+            "Off: BACK leaves over visible controls");
+
+        crate::route::restore_back_hides_controls(BackHidesControls::On);
+        let mut page = shown();
+        assert!(page.hud_up(ps, 1_000));
+        let (handled, reqs) = key_w(&mut page, 0, WCODE_BACK, Edge::Down, 1_000);
+        assert_eq!(handled, Handled::Yes);
+        assert!(reqs.is_empty(), "On: the first BACK asks for nothing, got {reqs:?}");
+        assert!(!page.hud_up(ps, 1_000), "…and the transport is down");
+        // The next BACK arrives the way the loop delivers every bound key: `note_fresh_press`
+        // samples what was on screen (nothing) and clears the dismissal, then the screen sees it.
+        page.hud.note_fresh_press(ps, 1_100, false);
+        assert_eq!(key_w(&mut page, 0, WCODE_BACK, Edge::Down, 1_100).1, vec![PlayerReq::Exit],
+            "On: BACK over bare video leaves");
+
+        let mut page = shown();
+        assert_eq!(key_w(&mut page, 0, consts::WCODE_STOP, Edge::Down, 1_000).1, vec![PlayerReq::Exit],
+            "STOP leaves whatever the option says");
+
+        let was = crate::player::swap_state_for_test(crate::player::PlaybackState::Buffering);
+        let mut page = shown();
+        let reqs = key_w(&mut page, 0, WCODE_BACK, Edge::Down, 1_000).1;
+        crate::player::restore_state_for_test(was);
+        assert_eq!(reqs, vec![PlayerReq::Exit], "a BACK that cannot hide the loading transport leaves");
+
+        // A seek's spinner yields to a dismissal (`seek_stays_hidden`), so there BACK hides.
+        let was = crate::player::swap_state_for_test(crate::player::PlaybackState::Seeking);
+        let mut page = shown();
+        let reqs = key_w(&mut page, 0, WCODE_BACK, Edge::Down, 1_000).1;
+        let hidden = !page.hud_up(ps, 1_000);
+        crate::player::restore_state_for_test(was);
+        assert!(reqs.is_empty() && hidden, "BACK over a seek's spinner hides the transport, asked for {reqs:?}");
+    }
+
+    /// **A BACK that hides the controls keeps the seek the viewer already chose.** A released
+    /// LEFT/RIGHT tap on the visible scrubber leaves its target as the preview and arms the
+    /// `TAP_COMMIT_MS` debounce; a BACK inside that window (option On) must land that seek, not
+    /// throw the preview away with the transport (ultrareview finding on the first cut).
+    #[test]
+    fn back_hiding_the_controls_lands_a_pending_tap_seek() {
+        use crate::route::BackHidesControls;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let _i = player_hud::SkipIntervalGuard::set(crate::catalog::session::SkipInterval::Seconds10);
+        struct Restore(BackHidesControls);
+        impl Drop for Restore { fn drop(&mut self) { crate::route::restore_back_hides_controls(self.0); } }
+        let _restore = Restore(crate::route::back_hides_controls());
+        crate::route::restore_back_hides_controls(BackHidesControls::On);
+        let cx = cx();
+        let ps = TestHost::session(&cx);
+        let mut page = page_on_the_bar();
+        page.hud.until = 60_000;
+        let mut asked = Vec::new();
+        asked.extend(key(&mut page, SDLK_RIGHT, Edge::Down, 1_000).1);
+        asked.extend(key(&mut page, SDLK_RIGHT, Edge::Up, 1_050).1);
+        assert!(seeks(std::mem::take(&mut asked)).is_empty(), "premise: the tap is still debouncing");
+        asked.extend(key_w(&mut page, 0, WCODE_BACK, Edge::Down, 1_200).1);
+        asked.extend(tick(&mut page, 1_200 + input::TAP_COMMIT_MS + 100).1);
+        assert!(!asked.contains(&PlayerReq::Exit), "the BACK hides, it does not leave");
+        assert_eq!(seeks(asked), vec![PlayerReq::CommitSeek(DEFAULT_HOP)],
+            "the tapped seek lands exactly once");
+        assert!(!page.hud_up(ps, 2_000), "…and the controls are down");
+    }
+
+    /// **A Skip Intro / Skip Credits segment keeps its pill over the bare video.** The pill used
+    /// to exist only as the transport's control-row occupant, so it vanished with the 4.5 s
+    /// linger and the viewer had to raise the transport to skip. Now, while the transport is
+    /// hidden, the pill stands alone for the whole segment: it is drawn, it is
+    /// clickable, and OK presses it (instead of play/pause) without raising the transport. Only
+    /// a Skip offer stands alone — Up Next and the discs keep their old behaviour — and never under
+    /// an open panel, the Timing capsule or a failure read-out.
+    #[test]
+    fn a_skip_segment_keeps_its_pill_over_bare_video() {
+        use crate::metadata::{Marker, MarkerKind};
+        use crate::ui::hit::{HitMap, PointerKind};
+        use crate::ui::screen::{At, DrawFrame};
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let cx = cx();
+        let ps = TestHost::session(&cx);
+        let marker = |kind| Marker { kind, start_ms: 1_000, end_ms: 2_000, final_seg: false };
+        let intro = player_hud::slot_for(Some(marker(MarkerKind::Intro)), false, crate::route::NextEpisodeMode::Countdown);
+        let credits = player_hud::slot_for(Some(marker(MarkerKind::Credits)), false, crate::route::NextEpisodeMode::Countdown);
+        let hidden = |slot| {
+            let mut page = PlayerScreen::new(ENTRY);
+            page.slot = slot;
+            page.transport = true;
+            page.hud.until = 0;
+            page.hud.dismissed = true;
+            page
+        };
+
+        let mut page = hidden(intro);
+        assert!(!page.hud_drawn(ps, 1_000), "premise: the transport is hidden");
+        assert!(page.skip_alone(ps, 1_000), "the pill stands alone over the video");
+
+        // Clickable where it is drawn.
+        let mut f = DrawFrame::new(&cx, crate::ui::Painter::root());
+        page.record_stops(&mut f, false);
+        let mut map = HitMap::new();
+        map.fill(f.into_stops());
+        map.swap();
+        let pill = Focusable::<TestHost>::place(&page, &player_hud::ELEM_ROW_BASE, &cx, At::Drawn)
+            .expect("the pill has a place").rect;
+        let hit = map.resolve(Some(ENTRY), PointerKind::Click, pill.cx(), pill.cy(), None);
+        assert_eq!(hit.activate.map(|(k, _)| k.elem), Some(player_hud::ELEM_ROW_BASE), "the lone pill is clickable");
+
+        // OK presses the pill — not play/pause — and leaves the transport down.
+        page.hud.visible_at_press = false;
+        page.hud.dismissed = false; // what `note_fresh_press` leaves behind for a bound key
+        let (handled, reqs) = key(&mut page, SDLK_RETURN, Edge::Down, 1_000);
+        assert_eq!(handled, Handled::Yes);
+        assert_eq!(reqs, vec![PlayerReq::ArmControlRow], "OK on the lone pill skips");
+        assert_eq!((page.hud.nav.focus, page.hud.nav.btn), (1, 0), "…by arming the pill itself");
+        assert!(!page.hud_up(ps, 1_000), "…without raising the transport");
+
+        // …even when a hand-hidden transport still had linger left, which the key un-dismissed.
+        let mut page = hidden(intro);
+        page.hud.until = 60_000;
+        page.hud.note_fresh_press(ps, 1_000, false);
+        assert_eq!(key(&mut page, SDLK_RETURN, Edge::Down, 1_000).1, vec![PlayerReq::ArmControlRow]);
+        assert!(page.skip_alone(ps, 1_000), "still alone when the press commits");
+
+        // A click on it is the same press, and keeps the film as bare.
+        let mut page = hidden(intro);
+        let clicked = ScreenEvent::Input(InputEvent {
+            kind: InputKind::Click { x: pill.cx(), y: pill.cy(), hit: Some(player_hud::ELEM_ROW_BASE) },
+            at: Tick { ms: 1_000, dt_us: 0 },
+            source: Source::Sdl,
+        });
+        assert_eq!(run(&mut page, clicked).1, vec![PlayerReq::ArmControlRow]);
+        assert!(page.skip_alone(ps, 1_000), "a click does not raise the transport either");
+
+        // With the discs in the row, OK over bare video is still play/pause.
+        let mut page = hidden(ControlSlot::Discs(player_hud::Controls::NONE));
+        assert!(!page.skip_alone(ps, 1_000));
+        page.hud.visible_at_press = false;
+        assert_eq!(key(&mut page, SDLK_RETURN, Edge::Down, 1_000).1, vec![PlayerReq::Transport(None)]);
+
+        // Never under a panel, the Timing capsule or a failure; never for Up Next.
+        let mut page = hidden(intro);
+        page.transport = false;
+        assert!(!page.skip_alone(ps, 1_000), "an open Info card or Chapters strip owns the middle");
+        let mut page = hidden(intro);
+        page.set_hud_policy(HudPolicy::Hidden);
+        assert!(!page.skip_alone(ps, 1_000), "the Timing capsule hides the transport row");
+        let mut page = hidden(intro);
+        page.busy = player_hud::Busy::Readout(crate::ui::widgets::StatusKind::Failed, c"Playback failed");
+        assert!(!page.skip_alone(ps, 1_000), "a failure read-out owns the frame");
+        let up_next = player_hud::slot_for(Some(Marker { final_seg: true, ..marker(MarkerKind::Credits) }), true,
+            crate::route::NextEpisodeMode::Countdown);
+        assert!(!hidden(up_next).skip_alone(ps, 1_000), "Up Next keeps its own behaviour");
+
+        // An intro pill turning into a credits pill is a different picture: the frame gate sees it.
+        assert_ne!(hidden(intro).clock_fingerprint(ps, 1_000), hidden(credits).clock_fingerprint(ps, 1_000));
+    }
+
+    /// **The lone Skip pill rests at the bottom of the screen and gives way to the transport.**
+    /// With the controls hidden it sits on the safe area's bottom edge; when they appear it
+    /// travels up into the control row, and back down when they hide. A pill that APPEARS starts
+    /// at its rest. The hit region is the drawn rect at every step.
+    #[test]
+    fn the_lone_skip_pill_rests_low_and_travels_to_the_control_row() {
+        use crate::metadata::{Marker, MarkerKind};
+        use crate::ui::screen::At;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let cx = cx();
+        let ps = TestHost::session(&cx);
+        let intro = Marker { kind: MarkerKind::Intro, start_ms: 1_000, end_ms: 2_000, final_seg: false };
+        let slot = player_hud::slot_for(Some(intro), false, crate::route::NextEpisodeMode::Countdown);
+        let ControlSlot::Skip(pr) = slot else { panic!("premise: a Skip offer") };
+        // What `draw` does before it paints, then the two readings of the pill's place.
+        let y = |page: &mut PlayerScreen| {
+            if let Some(alone) = page.skip_on_screen(ps, 1_000) { page.row.settle_skip(alone); }
+            let hit = Focusable::<TestHost>::place(page, &player_hud::ELEM_ROW_BASE, &cx, At::Drawn).unwrap().rect;
+            let drawn = crate::appkit::skip_pill::rect(&mut page.row, pr, cx.measure);
+            assert_eq!((hit.x, hit.y, hit.w, hit.h), (drawn.x, drawn.y, drawn.w, drawn.h), "clickable where drawn");
+            hit.y
+        };
+        let low = crate::ui::consts::SAFE.y + crate::ui::consts::SAFE.h - player_hud::CTRL_H;
+        let page_with = |until| {
+            let mut page = PlayerScreen::new(ENTRY);
+            page.slot = slot;
+            page.transport = true;
+            page.hud.until = until;
+            page
+        };
+        let mut page = page_with(0);
+        assert_eq!(y(&mut page), low, "appearing over bare video: at the bottom at once");
+
+        page.hud.until = 60_000;
+        assert_eq!(y(&mut page), low, "the transport's first frame: the pill has not jumped");
+        tick(&mut page, 1_000);
+        let mid = y(&mut page);
+        assert!(mid < low && mid > player_hud::CTRL_Y, "it travels up, at {mid}");
+        for _ in 0..240 { tick(&mut page, 1_000); }
+        assert_eq!(y(&mut page), player_hud::CTRL_Y, "…and lands in the control row");
+
+        page.hud.until = 0;
+        for _ in 0..240 { tick(&mut page, 1_000); }
+        assert_eq!(y(&mut page), low, "the transport hides: back to the bottom");
+
+        assert_eq!(y(&mut page_with(60_000)), player_hud::CTRL_Y, "appearing with the transport: in the row at once");
     }
 
     #[test]
