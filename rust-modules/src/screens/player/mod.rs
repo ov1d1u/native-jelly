@@ -484,11 +484,17 @@ impl PlayerScreen {
 
     /// **Is the Skip pill standing alone over the bare video this frame?** A Skip Intro / Skip
     /// Credits segment keeps its pill on screen for its whole length: with the transport up it is
-    /// the control row's occupant as ever, and once the transport hides it stays where it was,
-    /// drawn focused (it is the one thing OK acts on then), clickable, and pressed by OK instead of
+    /// the control row's occupant as ever, and once the transport hides it slides down to the
+    /// bottom of the screen (`TransportRow::skip_y`), drawn focused (it is the one thing OK acts on then), clickable, and pressed by OK instead of
     /// play/pause — see [`Self::key_ok`].
     pub(crate) fn skip_alone(&self, ps: &crate::route::PlaybackSession, now: u32) -> bool {
         self.skip_may_stand_alone() && !self.hud_drawn(ps, now)
+    }
+
+    /// The Skip pill's state on screen: `None` while none is drawn, else whether it stands alone.
+    fn skip_on_screen(&self, ps: &crate::route::PlaybackSession, now: u32) -> Option<bool> {
+        let hud_drawn = self.hud_drawn(ps, now);
+        (matches!(self.slot, ControlSlot::Skip(_)) && self.group_drawn(GROUP_ROW, hud_drawn)).then_some(!hud_drawn)
     }
 
     /// Does the caption block lift clear of the transport this frame? While the transport is up,
@@ -616,6 +622,8 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Machine<H> for Play
                 if !self.slot.enabled(self.hud.nav.btn) { self.hud.nav.btn = self.slot.primary_btn(); }
                 self.row
                     .step(self.slot, self.hud.nav.focus, self.hud.nav.btn, tick.dt(), tick.ms);
+                let skip = self.skip_on_screen(H::session(cx), tick.ms);
+                self.row.step_skip(skip, tick.dt());
                 // …and the Up Next countdown, which arms on APPEARANCE and is dropped with the
                 // segment. Stepped for the whole route, not per-overlay: the countdown must keep
                 // running whichever panel is up (`up_next::tick`).
@@ -1585,6 +1593,9 @@ impl<H: PlayerLike + crate::screens::registry::MetadataLike> Screen<H> for Playe
         // what the element means — including the scrubber, whose meaning needs the click's `x`
         // and so cannot be carried by a bare `ScreenEvent::Activate` at all.
         let hud_drawn = self.hud_drawn(ps, now);
+        if let Some(alone) = self.skip_on_screen(ps, now) {
+            self.row.settle_skip(alone);
+        }
         if hud_drawn {
             self.draw_hud(ps, now, f.measure, H::metadata(f.cx));
         } else {
@@ -2681,7 +2692,7 @@ mod scrub_ownership_tests {
     /// **A Skip Intro / Skip Credits segment keeps its pill over the bare video.** The pill used
     /// to exist only as the transport's control-row occupant, so it vanished with the 4.5 s
     /// linger and the viewer had to raise the transport to skip. Now, while the transport is
-    /// hidden, the pill stands alone at its usual place for the whole segment: it is drawn, it is
+    /// hidden, the pill stands alone for the whole segment: it is drawn, it is
     /// clickable, and OK presses it (instead of play/pause) without raising the transport. Only
     /// a Skip offer stands alone — Up Next and the discs keep their old behaviour — and never under
     /// an open panel, the Timing capsule or a failure read-out.
@@ -2752,6 +2763,55 @@ mod scrub_ownership_tests {
 
         // An intro pill turning into a credits pill is a different picture: the frame gate sees it.
         assert_ne!(hidden(intro).clock_fingerprint(ps, 1_000), hidden(credits).clock_fingerprint(ps, 1_000));
+    }
+
+    /// **The lone Skip pill rests at the bottom of the screen and gives way to the transport.**
+    /// With the controls hidden it sits on the safe area's bottom edge; when they appear it
+    /// travels up into the control row, and back down when they hide. A pill that APPEARS starts
+    /// at its rest. The hit region is the drawn rect at every step.
+    #[test]
+    fn the_lone_skip_pill_rests_low_and_travels_to_the_control_row() {
+        use crate::metadata::{Marker, MarkerKind};
+        use crate::ui::screen::At;
+        let _g = nj_base::testlock::serial();
+        let _f = Fixture::new(false);
+        let cx = cx();
+        let ps = TestHost::session(&cx);
+        let intro = Marker { kind: MarkerKind::Intro, start_ms: 1_000, end_ms: 2_000, final_seg: false };
+        let slot = player_hud::slot_for(Some(intro), false, crate::route::NextEpisodeMode::Countdown);
+        let ControlSlot::Skip(pr) = slot else { panic!("premise: a Skip offer") };
+        // What `draw` does before it paints, then the two readings of the pill's place.
+        let y = |page: &mut PlayerScreen| {
+            if let Some(alone) = page.skip_on_screen(ps, 1_000) { page.row.settle_skip(alone); }
+            let hit = Focusable::<TestHost>::place(page, &player_hud::ELEM_ROW_BASE, &cx, At::Drawn).unwrap().rect;
+            let drawn = crate::appkit::skip_pill::rect(&mut page.row, pr, cx.measure);
+            assert_eq!((hit.x, hit.y, hit.w, hit.h), (drawn.x, drawn.y, drawn.w, drawn.h), "clickable where drawn");
+            hit.y
+        };
+        let low = crate::ui::consts::SAFE.y + crate::ui::consts::SAFE.h - player_hud::CTRL_H;
+        let page_with = |until| {
+            let mut page = PlayerScreen::new(ENTRY);
+            page.slot = slot;
+            page.transport = true;
+            page.hud.until = until;
+            page
+        };
+        let mut page = page_with(0);
+        assert_eq!(y(&mut page), low, "appearing over bare video: at the bottom at once");
+
+        page.hud.until = 60_000;
+        assert_eq!(y(&mut page), low, "the transport's first frame: the pill has not jumped");
+        tick(&mut page, 1_000);
+        let mid = y(&mut page);
+        assert!(mid < low && mid > player_hud::CTRL_Y, "it travels up, at {mid}");
+        for _ in 0..240 { tick(&mut page, 1_000); }
+        assert_eq!(y(&mut page), player_hud::CTRL_Y, "…and lands in the control row");
+
+        page.hud.until = 0;
+        for _ in 0..240 { tick(&mut page, 1_000); }
+        assert_eq!(y(&mut page), low, "the transport hides: back to the bottom");
+
+        assert_eq!(y(&mut page_with(60_000)), player_hud::CTRL_Y, "appearing with the transport: in the row at once");
     }
 
     #[test]

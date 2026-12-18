@@ -457,6 +457,10 @@ pub(crate) const CTRL_Y: f32 = BTN_Y;
 /// track and `…` panels were aligned to the same 80 (`track_menu`/`more_menu`). All three moved onto
 /// `MARGIN_X` together on 2026-08-23 — they are one right edge by design, so they take one number.
 pub(crate) const CTRL_RIGHT: f32 = SCR_W - crate::ui::consts::MARGIN_X;
+/// How far BELOW the control row the Skip pill rests while it stands alone over the bare video:
+/// its bottom edge on the safe area's. With the transport down nothing else is there, and the
+/// control row's own height is too far into the picture for a button with no controls around it.
+pub(crate) const SKIP_LOW_DY: f32 = SCR_H - crate::ui::consts::MARGIN_Y - CTRL_H - CTRL_Y;
 /// how many control discs the row holds: Subtitles, Audio, More
 const BTN_N: i32 = 3;
 
@@ -501,6 +505,12 @@ pub(crate) struct TransportRow {
     /// without this a session that ended paused would hand the next one a spurious resume edge on
     /// its first frame and flash `Play` over a start nobody pressed play for.
     pause_seen: Option<bool>,
+    /// The Skip pill's place between its two rests: 0 in the control row (transport up), 1 at the
+    /// bottom of the screen ([`SKIP_LOW_DY`] lower, standing alone over the bare video).
+    skip_drop: crate::ui::Spring,
+    /// Was the pill on screen as of the last draw? Only a pill the viewer can see travels; one
+    /// that is appearing starts at its rest ([`Self::settle_skip`]).
+    skip_shown: bool,
 }
 
 impl Default for TransportRow {
@@ -517,7 +527,37 @@ impl TransportRow {
             widths: Vec::new(),
             play_at: None,
             pause_seen: None,
+            skip_drop: crate::ui::Spring::at(0.0),
+            skip_shown: false,
         }
+    }
+
+    /// Step the Skip pill's travel, once per frame from the player's `Tick` like [`Self::step`].
+    /// `alone` is `None` while no Skip pill is on screen, else whether it stands alone.
+    pub(crate) fn step_skip(&mut self, alone: Option<bool>, dt: f32) {
+        match alone {
+            None => self.skip_shown = false,
+            Some(alone) if self.skip_shown => {
+                let target = f32::from(u8::from(alone));
+                self.skip_drop.step(target, crate::ui::consts::K_SCROLL, dt);
+                self.skip_drop.land(target, dt);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// The draw's half: a pill that was not on screen APPEARS at its rest instead of travelling
+    /// there. Decided at the draw because the slot and the HUD can both change after the `Tick`.
+    pub(crate) fn settle_skip(&mut self, alone: bool) {
+        if !self.skip_shown {
+            self.skip_drop.jump(f32::from(u8::from(alone)));
+            self.skip_shown = true;
+        }
+    }
+
+    /// The Skip pill's top edge this frame, for its draw and its hit region alike.
+    pub(crate) fn skip_y(&self) -> f32 {
+        CTRL_Y + SKIP_LOW_DY * self.skip_drop.pos
     }
 
     /// Step the control row's focus pop AND the resume clock — once per FRAME, from the player
@@ -745,7 +785,7 @@ impl ControlSlot {
             ControlSlot::Discs(_) => disc_hit_rect(idx),
             ControlSlot::Skip(pr) => {
                 let w = ctrl_slot_w(row, pr.label(), measure);
-                Rect::new(CTRL_RIGHT - w, CTRL_Y, w, CTRL_H)
+                Rect::new(CTRL_RIGHT - w, row.skip_y(), w, CTRL_H)
             }
             ControlSlot::UpNext(_) => {
                 let l = crate::appkit::up_next::layout_peek(row, measure);
@@ -2036,6 +2076,10 @@ pub(crate) fn overscan_rects(out: &mut Vec<(&'static str, Rect)>) {
     out.push((
         "player control row",
         Rect::new(CTRL_RIGHT - CTRL_ROW_W, CTRL_Y, CTRL_ROW_W, CTRL_H),
+    ));
+    out.push((
+        "player lone skip pill",
+        Rect::new(CTRL_RIGHT - CTRL_ROW_W, CTRL_Y + SKIP_LOW_DY, CTRL_ROW_W, CTRL_H),
     ));
     let py = (SB_Y + SCR_H) * 0.5 - BTN_S * 0.5;
     out.push(("player bottom tab row", Rect::new(SB_X, py, 0.0, BTN_S)));
