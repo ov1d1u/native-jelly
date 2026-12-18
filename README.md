@@ -49,6 +49,18 @@ interface and architecture are his work; see [credits](docs/credits.md).
 - Open an item, as a chosen user, from a launcher ([deep link](docs/deep-link.md))
 - English, Spanish, Belarusian, Russian, Simplified Chinese and Traditional Chinese
 
+## Install this fork on your TV
+
+This fork keeps the Skip Intro / Skip Credits button on screen while the player controls are hidden.
+To install it, add this repository in Homebrew Channel, under **Settings → Repositories**:
+
+```
+https://raw.githubusercontent.com/ov1d1u/native-jelly/homebrew/apps.json
+```
+
+Then install **Native Jelly (fork)** from the app list.
+[Step by step](docs/install-and-verify.md#install-this-fork).
+
 ## Install
 
 No root is needed. Install the `.ipk` from the

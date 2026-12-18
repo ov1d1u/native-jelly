@@ -668,9 +668,18 @@ checklist #48 N/A rather than failing.
 **2. Over a marked segment: a Skip pill.** When the server has marked an intro or credits region and
 the playhead is inside it, a single **Skip Intro** / **Skip Credits** pill takes the row — same
 position, same height, never narrower than the disc pair, so the transport does not visibly jump.
-When the segment begins the HUD is raised and the focus ring is parked on the pill, so **one bare OK
+When the segment begins with the transport up, the focus ring is parked on the pill; with it hidden,
+the pill appears alone over the video and the transport stays down. Either way **one bare OK
 skips**. OK seeks past the segment and resumes; on a `final` credits marker it finishes the item
 instead. The pill leaves with the segment, and focus returns to the scrubber when it does.
+
+**The pill outlives the HUD.** When the transport hides, the pill slides down to the bottom of the
+safe area and stays there over the bare video for the rest of the segment, drawn focused. When the
+transport returns, the pill slides back up to its place in the control row. While it stands alone **OK presses it**
+(rather than toggling play/pause) without raising the transport, and the pointer can click it.
+Play/Pause still pauses, and every other key raises the transport as usual. It does not stand alone
+under an open Info card or Chapters strip, the Timing capsule or a failure read-out, and Up Next
+never does: its countdown already holds the HUD up.
 
 **3. Over the credits with another episode queued: Up Next.** The row becomes the next episode's
 still, a caption (*"Up Next · S2, E4 · Laura"*), and **two buttons — Watch Credits** on the left and
