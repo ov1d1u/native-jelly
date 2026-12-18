@@ -1,0 +1,322 @@
+name: fork release
+# FORK-ONLY. Rebuilds upstream's latest release with this fork's own patches on top and publishes
+# the stable .ipk as a release of THIS repository.
+#
+#   1. plan    — find upstream's latest release tag; stop if `fork-<tag>` is already released here.
+#   2. apply   — check the tag out and cherry-pick every commit on the patch branch that upstream's
+#                `main` does not have, then push the result as `patched/<tag>`. A conflict fails
+#                the run here: rebase the patch branch onto upstream by hand and re-run.
+#   3. test    — the two host unit suites CI runs (default + hostsim) on the patched tree.
+#   4. build   — the stable FLAVOR=stable RELEASE=1 .ipk, built the way upstream's
+#                build-package.yml builds it, but with NO telemetry endpoints compiled in.
+#   5. publish — release `fork-<tag>` with the .ipk and its sha256.
+#   6. index   — rewrite the Homebrew Channel repository index (`apps.json` on the `homebrew`
+#                branch) to list that release. Add this URL on the TV under Homebrew Channel →
+#                Settings → Extra repositories:
+#                  https://raw.githubusercontent.com/<owner>/<repo>/homebrew/apps.json
+#                The listed version is `<upstream version>+fork`: Homebrew Channel greys Install
+#                out only when the installed version string EQUALS the listed one, so a plain
+#                `0.13.0` could never replace upstream's `0.13.0`. It never updates on its own.
+#
+# A manual run can publish a REVISION of a tag already released here: `revision: 2` releases
+# `fork-<tag>-2` (listed as `<version>+fork.2`) beside the first. When the patch branch has moved
+# on to unreleased upstream code, `patch_branch` names one that still applies to the tag.
+#
+# The tag is `fork-v…`, never `v…`: upstream's release.yml triggers on `v*` tags.
+#
+# Settings (repository variables, all optional):
+#   PATCH_BRANCH  the branch carrying the patches (default: fork-patches)
+#   UPSTREAM_REPO the repository to follow   (default: sostk/native-jelly)
+
+on:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Upstream tag to build (empty = the latest upstream release).'
+        type: string
+        default: ''
+      patch_branch:
+        description: 'Patch branch for this run (empty = the default one).'
+        type: string
+        default: ''
+      revision:
+        description: 'Fork revision of this tag, e.g. 2 (empty = the first release).'
+        type: string
+        default: ''
+      force:
+        description: 'Rebuild and replace the release even if it already exists.'
+        type: boolean
+        default: false
+      index_only:
+        description: 'Only rewrite the Homebrew repository index from the existing release.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: ${{ vars.UPSTREAM_REPO || 'sostk/native-jelly' }}
+  PATCH_BRANCH: ${{ inputs.patch_branch || vars.PATCH_BRANCH || 'fork-patches' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      suffix: ${{ steps.plan.outputs.suffix }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+          REVISION: ${{ inputs.revision }}
+          FORCE: ${{ inputs.force }}
+          INDEX_ONLY: ${{ inputs.index_only }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$(gh api "repos/$UPSTREAM_REPO/releases/latest" --jq .tag_name)}"
+          case "$tag" in v[0-9]*) ;; *) echo "::error::unexpected upstream tag '$tag'"; exit 1 ;; esac
+          case "$REVISION" in *[!0-9]*) echo "::error::revision must be a number, got '$REVISION'"; exit 1 ;; esac
+          suffix="${REVISION:+-$REVISION}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "suffix=$suffix" >> "$GITHUB_OUTPUT"
+          if [ "$INDEX_ONLY" = true ]; then
+            echo "Only rewriting the Homebrew index for fork-$tag$suffix." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          elif gh release view "fork-$tag$suffix" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 && [ "$FORCE" != true ]; then
+            echo "fork-$tag$suffix is already released; nothing to do." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Building upstream $tag + \`$PATCH_BRANCH\`." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  apply:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      ref: ${{ steps.apply.outputs.ref }}
+      sha: ${{ steps.apply.outputs.sha }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - id: apply
+        env:
+          TAG: ${{ needs.plan.outputs.tag }}
+          SUFFIX: ${{ needs.plan.outputs.suffix }}
+        run: |
+          set -euo pipefail
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
+          git fetch -q upstream main "refs/tags/$TAG:refs/tags/$TAG"
+          git fetch -q origin "$PATCH_BRANCH"
+          # The patches are what the patch branch has and upstream's main does not.
+          picks=$(git rev-list --reverse --no-merges "upstream/main..origin/$PATCH_BRANCH")
+          [ -n "$picks" ] || { echo "::error::$PATCH_BRANCH has no commits beyond upstream main"; exit 1; }
+          git switch -q --detach "$TAG"
+          {
+            echo "### Patches applied onto $TAG"
+            git log --no-walk=unsorted --format='- %h %s' $picks
+          } >> "$GITHUB_STEP_SUMMARY"
+          if ! git cherry-pick --empty=drop $picks; then
+            git status --short
+            echo "::error::the patches no longer apply cleanly to $TAG — rebase $PATCH_BRANCH onto upstream and re-run"
+            exit 1
+          fi
+          ref="patched/$TAG$SUFFIX"
+          git push -f origin "HEAD:refs/heads/$ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: apply
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [check-cargo-unit-default, check-cargo-unit-hostsim]
+    env:
+      RUST_NIGHTLY: nightly
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.apply.outputs.sha }}
+          fetch-depth: 0
+      - uses: ./.github/actions/host-rust
+        with:
+          sdl: "true"
+      - name: make ${{ matrix.gate }}
+        shell: bash
+        run: |
+          set -o pipefail
+          make ${{ matrix.gate }} 2>&1 | tee "$RUNNER_TEMP/gate.log"
+          { echo '```'; grep -E '^test result:' "$RUNNER_TEMP/gate.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: apply
+    # The webOS NDK only ships a linux-aarch64 host build (see .github/actions/webos-ndk).
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    outputs:
+      ipk: ${{ steps.pkg.outputs.ipk }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.apply.outputs.sha }}
+      - name: Install the pinned nightly Rust upstream's release build uses
+        id: rust
+        run: |
+          set -euo pipefail
+          nightly=$(grep -oE "nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}" .github/workflows/build-package.yml | head -1)
+          [ -n "$nightly" ] || { echo "::error::no pinned nightly found in build-package.yml"; exit 1; }
+          rustup toolchain install "$nightly" --profile minimal --component rust-src
+          echo "nightly=$nightly" >> "$GITHUB_OUTPUT"
+      - id: ndk
+        uses: ./.github/actions/webos-ndk
+      - name: Build + package (stable, release, no telemetry)
+        env:
+          WEBOS_SDK: ${{ steps.ndk.outputs.sdk-dir }}
+          RUST_NIGHTLY: ${{ steps.rust.outputs.nightly }}
+          FLAVOR: stable
+          RELEASE: "1"
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)"
+          make ipk
+      - id: pkg
+        name: Name the package
+        run: |
+          set -euo pipefail
+          ipk=$(ls pkg/com.sostk.nativejelly_*_arm.ipk)
+          [ "$(echo "$ipk" | wc -l)" = 1 ] || { echo "::error::expected one stable ipk, got: $ipk"; exit 1; }
+          sha256sum "$ipk" | sed 's#pkg/##' > "$ipk.sha256"
+          echo "ipk=$(basename "$ipk")" >> "$GITHUB_OUTPUT"
+          { echo "### Package"; echo '```'; cat "$ipk.sha256"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ipk
+          path: |
+            pkg/${{ steps.pkg.outputs.ipk }}
+            pkg/${{ steps.pkg.outputs.ipk }}.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: [plan, apply, test, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ipk
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SUFFIX: ${{ needs.plan.outputs.suffix }}
+          SHA: ${{ needs.apply.outputs.sha }}
+          REF: ${{ needs.apply.outputs.ref }}
+          IPK: ${{ needs.build.outputs.ipk }}
+        run: |
+          set -euo pipefail
+          git fetch -q origin "$REF"
+          git remote add upstream "https://github.com/$UPSTREAM_REPO.git"
+          git fetch -q upstream "refs/tags/$TAG:refs/tags/$TAG"
+          {
+            echo "Upstream [$TAG](https://github.com/$UPSTREAM_REPO/releases/tag/$TAG) with this fork's patches:"
+            echo
+            git log --reverse --no-merges --format='- %s' "$TAG..$SHA"
+            echo
+            echo "Built from \`$REF\` (\`${SHA:0:8}\`), stable flavor (\`com.sostk.nativejelly\`), no telemetry."
+            echo
+            echo '```'
+            cat "dist/$IPK.sha256"
+            echo '```'
+          } > notes.md
+          gh release delete "fork-$TAG$SUFFIX" -R "$GITHUB_REPOSITORY" --cleanup-tag --yes 2>/dev/null || true
+          gh release create "fork-$TAG$SUFFIX" -R "$GITHUB_REPOSITORY" \
+            --target "$SHA" --title "$TAG + fork patches${SUFFIX:+ (revision ${SUFFIX#-})}" --notes-file notes.md --latest \
+            "dist/$IPK" "dist/$IPK.sha256"
+
+  index:
+    needs: [plan, publish]
+    if: >-
+      always() && needs.plan.result == 'success' &&
+      (needs.publish.result == 'success' || (needs.publish.result == 'skipped' && inputs.index_only))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          SUFFIX: ${{ needs.plan.outputs.suffix }}
+        run: |
+          set -euo pipefail
+          repo="$GITHUB_REPOSITORY"; rel="fork-$TAG$SUFFIX"
+          mkdir -p dist site
+          gh release download "$rel" -R "$repo" -p 'com.sostk.nativejelly_*_arm.ipk' -D dist
+          ipk=$(ls dist/*.ipk)
+          gh api "repos/$repo/contents/pkg/appinfo.json?ref=$rel" --jq .content | base64 -d > dist/appinfo.json
+          python3 - "$ipk" "$repo" "$rel" > site/apps.json <<'PY'
+          import hashlib, json, os, sys
+          ipk, repo, rel = sys.argv[1:]
+          app = json.load(open("dist/appinfo.json"))
+          raw = f"https://raw.githubusercontent.com/{repo}"
+          title = f"{app['title']} (fork)"
+          manifest = {
+              "id": app["id"],
+              # Not the package's own version: see the `index` note at the top of this file.
+              "version": f"{app['version']}+fork" + os.environ["SUFFIX"].replace("-", "."),
+              "type": app["type"],
+              "title": title,
+              "appDescription": app.get("appDescription", ""),
+              "iconUri": f"{raw}/main/pkg/icon160.png",
+              "sourceUrl": f"https://github.com/{repo}",
+              "rootRequired": False,
+              "ipkUrl": f"https://github.com/{repo}/releases/download/{rel}/{os.path.basename(ipk)}",
+              "ipkHash": {"sha256": hashlib.sha256(open(ipk, "rb").read()).hexdigest()},
+              "ipkSize": os.path.getsize(ipk),
+          }
+          package = {
+              "id": app["id"],
+              "title": title,
+              "iconUri": manifest["iconUri"],
+              "manifest": manifest,
+              "pool": "main",
+              "category": "homemedia",
+              "detailIconUri": f"{raw}/main/pkg/icon320.png",
+              "shortDescription": f"{rel}: upstream release with this fork's patches",
+              "requirements": {"webosRelease": ">=4.0"},
+          }
+          index = {
+              "paging": {"page": 1, "count": 1, "maxPage": 1, "itemsTotal": 1,
+                         "prevUrl": None, "nextUrl": None},
+              "packages": [package],
+          }
+          print(json.dumps(index, indent=2))
+          PY
+          cat site/apps.json
+          cd site
+          git init -q -b homebrew
+          git add apps.json
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -q -m "Homebrew index for $rel"
+          git push -q -f "https://x-access-token:${GH_TOKEN}@github.com/$repo.git" homebrew
+          echo "Homebrew repository: https://raw.githubusercontent.com/$repo/homebrew/apps.json" >> "$GITHUB_STEP_SUMMARY"
