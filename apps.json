@@ -1,0 +1,39 @@
+{
+  "paging": {
+    "page": 1,
+    "count": 1,
+    "maxPage": 1,
+    "itemsTotal": 1,
+    "prevUrl": null,
+    "nextUrl": null
+  },
+  "packages": [
+    {
+      "id": "com.sostk.nativejelly",
+      "title": "Native Jelly (fork)",
+      "iconUri": "https://raw.githubusercontent.com/ov1d1u/native-jelly/main/pkg/icon160.png",
+      "manifest": {
+        "id": "com.sostk.nativejelly",
+        "version": "0.13.0+fork.3",
+        "type": "native",
+        "title": "Native Jelly (fork)",
+        "appDescription": "Unofficial native Jellyfin client - not affiliated with Jellyfin",
+        "iconUri": "https://raw.githubusercontent.com/ov1d1u/native-jelly/main/pkg/icon160.png",
+        "sourceUrl": "https://github.com/ov1d1u/native-jelly",
+        "rootRequired": false,
+        "ipkUrl": "https://github.com/ov1d1u/native-jelly/releases/download/fork-v0.13.0-3/com.sostk.nativejelly_0.13.0_arm.ipk",
+        "ipkHash": {
+          "sha256": "bd3da0a32409e5360fe40d6b49e8637c0cba8c5cdf4e5b1d01bf2476b34e5511"
+        },
+        "ipkSize": 21883860
+      },
+      "pool": "main",
+      "category": "homemedia",
+      "detailIconUri": "https://raw.githubusercontent.com/ov1d1u/native-jelly/main/pkg/icon320.png",
+      "shortDescription": "fork-v0.13.0-3: upstream release with this fork's patches",
+      "requirements": {
+        "webosRelease": ">=4.0"
+      }
+    }
+  ]
+}
