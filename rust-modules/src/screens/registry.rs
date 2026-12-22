@@ -484,7 +484,7 @@ pub(crate) enum LibraryReq {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum LibraryMenuKind { Sort, Filter, Genre, Sources, Type }
+pub(crate) enum LibraryMenuKind { Sort, Filter, Genre, Sources, Type, Tag }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LibraryMenuArg {
@@ -501,6 +501,7 @@ impl nj_machine::machine::LogicalState for LibraryMenuArg {
             .u64(self.target.section as u64).u32(match self.kind {
                 LibraryMenuKind::Sort => 0, LibraryMenuKind::Filter => 1,
                 LibraryMenuKind::Genre => 2, LibraryMenuKind::Sources => 3, LibraryMenuKind::Type => 4,
+                LibraryMenuKind::Tag => 5,
             });
         for value in self.anchor { c.u32(value); }
     }
@@ -1105,6 +1106,9 @@ pub(crate) enum ContentReq {
     /// `MainThread`/`&mut PlaybackSession` reason [`ContentReq::PreviewTransport`] is a request at
     /// all.
     PreviewSeek(i64),
+    /// Play a series in a random order. The loop draws the order (`route::draw_shuffle`) and
+    /// plays it for the page that asked, if that page still holds the input when it lands.
+    Shuffle { sid: crate::catalog::ServerId, rk: String },
     ItemMenu,
     /// **Present one of the Detail page's own panels** on the container tree (spec §6.2's
     /// "page-owned panels"). The page names WHICH and supplies whatever the panel needs to place
@@ -2467,7 +2471,12 @@ pub(crate) const SCREEN_SHAPES: &[&str] = &[
 // The Favourites tab: `screens::favourites::SHAPE` joins the inventory and `AppArg` gains
 // `Favourites`.
 // Previous pin: 0x36ae7fbdafba5dfd.
-const SCREEN_SHAPES_PIN: u64 = 0x971a096bb91234c8;
+// Home's card rows keep a fixed pool of 16 focus-pop springs for the cells that are moving, in
+// place of one spring per cell for 24 cells and one shared by the rest; the Playlists grid records
+// its cells' keys (the interned item ids) and where each was last seen. The Library's pending grid
+// action can be a tag choice.
+// Previous pins: 0x5440383a735a23e0 (the card rows alone); 0xc8408b6375e15585 (the tag filter alone).
+const SCREEN_SHAPES_PIN: u64 = 0x88dc14bf3f77da2f;
 
 #[cfg(test)]
 mod arg_tests {

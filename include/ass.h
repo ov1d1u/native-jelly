@@ -27,6 +27,11 @@ int plx_ass_set_line_spacing(PlxAss *ctx, double spacing);
 /* After load: every style names the family of this font, which plx_ass_add_font was given
  * before load. For the captions the app styles itself, never an authored script. */
 int plx_ass_set_family(PlxAss *ctx, const uint8_t *data, size_t len);
+/* The em height libass sizes this font by, as a multiple of its units per em: what a style's
+ * font size is measured in. libass takes it from the OS/2 win metrics (the typo, hhea or bounding
+ * box values stand in when a font has none), so it differs from face to face; 0 when the data is
+ * not a readable font. Stateless: needs no context. */
+double plx_ass_face_em(const uint8_t *data, size_t len);
 int plx_ass_load(PlxAss *ctx, const uint8_t *data, size_t len, int script);
 int plx_ass_chunk(PlxAss *ctx, const uint8_t *data, size_t len,
                   int64_t start_ms, int64_t duration_ms);

@@ -1,0 +1,73 @@
+name: Compatibility report
+description: Tell us how Native Jelly runs on your TV, whether it works or not
+title: "Compatibility report: <TV model> (<year>, webOS <version>)"
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for trying Native Jelly. A report that says it works is just as useful as one that
+        says it does not: the [compatibility table](https://github.com/sostk/native-jelly/blob/main/docs/compatibility.md)
+        is built from these. Do not include your server address, account name or any token.
+  - type: input
+    id: tv
+    attributes:
+      label: TV model
+      description: The full model name, from the sticker on the back or Settings > General > About This TV.
+      placeholder: "LG OLED55C1PUB"
+    validations:
+      required: true
+  - type: input
+    id: webos
+    attributes:
+      label: webOS version and firmware
+      description: Settings > General > About This TV shows both.
+      placeholder: "webOS 6.5.3, firmware 03.53.45"
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: Native Jelly version
+      description: In the app, Settings > About. Say if it is a nightly.
+      placeholder: "0.13.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed it
+      options:
+        - Homebrew Channel (rooted TV)
+        - Developer Mode
+        - Other
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: What worked
+      description: Tick what you tried and saw working.
+      options:
+        - label: The app starts and stays open
+        - label: Signing in to my Jellyfin server
+        - label: Browsing libraries and opening an item
+        - label: Playing a video (direct play)
+        - label: Playing a video that the server has to convert
+        - label: Subtitles
+        - label: HDR or Dolby Vision
+        - label: Surround sound to a receiver or soundbar
+  - type: textarea
+    id: details
+    attributes:
+      label: Anything that did not work, or felt wrong
+      description: What you did, what you expected and what happened. Mention the media format if it matters (for example "DTS-HD MA 7.1 in MKV").
+    validations:
+      required: false
+  - type: input
+    id: server
+    attributes:
+      label: Jellyfin server version
+      placeholder: "10.11.x"
+    validations:
+      required: false

@@ -207,6 +207,17 @@ pub(crate) fn restore_server_selection(server: crate::catalog::ServerId, meta: c
     None
 }
 
+/// **Turn on the external subtitle the user's preferences chose** (#107): `route::plan` ranked the
+/// item's tracks, embedded and external together, and an external text file won. `None` when the
+/// stream is gone from the playing item or this client cannot draw it, which leaves subtitles off
+/// exactly as before the preference reached for sidecars.
+pub(crate) fn restore_preferred(server: crate::catalog::ServerId, meta: crate::metadata::MetadataView<'_>, id: i64) -> Option<i64> {
+    let s = meta.playing()?.subs.iter().find(|s| s.id == id && s.sidecar_renderable())?;
+    super::log(&format!("preferred sidecar subtitle: sid={}", s.id));
+    select(server, s.id, s.key.clone(), s.codec.clone());
+    Some(s.id)
+}
+
 /// A temporary failure notice if a sidecar is selected and the playing route has not burned
 /// the selection into the picture (`suppressed`).
 pub(crate) fn active(_now_ns: i64, suppressed: bool) -> Option<String> {

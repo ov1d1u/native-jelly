@@ -47,7 +47,7 @@ interface and architecture are his work; see [credits](docs/credits.md).
 - Type, Sort and Filter stay visible as you scroll through a library grid. Click a control
   with the pointer, or press Left from the first column to reach Filter. Down returns to the grid.
 - Open an item, as a chosen user, from a launcher ([deep link](docs/deep-link.md))
-- English, Spanish, Belarusian, Russian, Simplified Chinese and Traditional Chinese
+- English, Spanish, Belarusian, Russian, Simplified Chinese, Traditional Chinese and Portuguese (Brazil)
 
 ## Install
 
@@ -64,8 +64,12 @@ to check the download: [docs/install-and-verify.md](docs/install-and-verify.md).
 ## Will it work on my TV?
 
 Native Jelly starts on **webOS 4.0 and newer**. Video playback is verified on an LG C1 (2021,
-webOS 6) and reported by users on other 2021 sets; on other models it is only known to start. If you
-try it on another TV, please [tell us what happened](https://github.com/sostk/native-jelly/issues),
+webOS 6) and reported by users on other 2021 sets and on a 2018 LG 49UK6470PLC (webOS 4.4, browsing
+and playback smooth, [#120](https://github.com/sostk/native-jelly/issues/120)); on other models it
+is only known to start. The
+[compatibility table](docs/compatibility.md) lists every set people have reported on. If you try it
+on another TV, please
+[send a compatibility report](https://github.com/sostk/native-jelly/issues/new?template=compatibility-report.yml),
 whether it worked or not. Current limits are listed in each
 [release note](https://github.com/sostk/native-jelly/releases/latest).
 
@@ -75,6 +79,7 @@ whether it worked or not. Current limits are listed in each
 |---|---|
 | [Install and verify](docs/install-and-verify.md) | Installing, updating, checking the download, Developer Mode |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems, and what to include in a report |
+| [TV compatibility](docs/compatibility.md) | Which TVs people have tried it on, and how it went |
 | [Lossless audio](docs/lossless-audio.md) | DTS and TrueHD to a receiver, and HBR on rooted TVs |
 | [Privacy](PRIVACY.md) | What the app sends, and to whom (crash reports and analytics are opt-in) |
 | [Building](docs/building.md) | Development environment, build and tests |

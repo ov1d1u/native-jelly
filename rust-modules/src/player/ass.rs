@@ -656,6 +656,7 @@ nj_base::dynlib! {
         fn plx_ass_destroy(ctx: *mut c_void);
         fn plx_ass_add_font(ctx: *mut c_void, name: *const c_char, data: *const u8, len: usize) -> i32;
         fn plx_ass_set_family(ctx: *mut c_void, data: *const u8, len: usize) -> i32;
+        fn plx_ass_face_em(data: *const u8, len: usize) -> f64;
         fn plx_ass_load(ctx: *mut c_void, data: *const u8, len: usize, script: i32) -> i32;
         fn plx_ass_chunk(ctx: *mut c_void, data: *const u8, len: usize, start_ms: i64, duration_ms: i64) -> i32;
         fn plx_ass_prune_before(ctx: *mut c_void, deadline_ms: i64);
@@ -691,13 +692,25 @@ impl Drop for Native {
     }
 }
 
+/// Whether the native renderer loaded, at the ABI this build was written against.
+fn native_ready() -> bool {
+    static LOADED: OnceLock<bool> = OnceLock::new();
+    *LOADED.get_or_init(|| native_ass::load(Some(asset_dir())).ok() && unsafe { plx_ass_abi_version() } == 5)
+}
+
+/// The em height libass sizes `font` by, as a multiple of its units per em (`plx_ass_face_em`).
+/// `None` without the native renderer or when the bytes are not a readable font.
+pub(crate) fn face_em(font: &[u8]) -> Option<f64> {
+    if !native_ready() {
+        return None;
+    }
+    let em = unsafe { plx_ass_face_em(font.as_ptr(), font.len()) };
+    (em.is_finite() && em > 0.0).then_some(em)
+}
+
 impl Native {
     fn open(source: &Source) -> Result<Self, Fault> {
-        static LOADED: OnceLock<bool> = OnceLock::new();
-        let loaded = *LOADED.get_or_init(|| {
-            native_ass::load(Some(asset_dir())).ok() && unsafe { plx_ass_abi_version() } == 4
-        });
-        if !loaded {
+        if !native_ready() {
             return Err(Fault::Unavailable);
         }
         let fallback = asset_dir().join("appfont-cjk.ttc");
@@ -709,7 +722,7 @@ impl Native {
         }
         let mut native = Self(ptr);
         if let Origin::Text(style) = source.origin {
-            if unsafe { plx_ass_set_line_spacing(ptr, super::text_style::line_spacing(style.scale())) } < 0 {
+            if unsafe { plx_ass_set_line_spacing(ptr, super::text_style::line_spacing(style.scale(), style.em())) } < 0 {
                 return Err(Fault::InitFailed);
             }
         }

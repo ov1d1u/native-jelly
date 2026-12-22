@@ -244,6 +244,51 @@ fn automatic_subtitles_skip_unrenderable_tracks_without_enabling_a_burn() {
     assert_eq!(pick_dp_subtitle_pref(&subs[..2], always, "eng"), None);
 }
 
+/// A text sidecar the client can draw: an external stream with a delivery key.
+fn sidecar(id: i64, index: i64, lang: &str) -> crate::metadata::Stream {
+    crate::metadata::Stream { key: format!("/Videos/x/Subtitles/{index}/Stream.srt"), ..sub(id, index, lang, true) }
+}
+
+/// Issue #107: with Subtitle mode Always and a preferred language, an external `.srt` in that
+/// language was never turned on, because the automatic pick only looked inside the container.
+#[test]
+fn an_external_text_subtitle_in_the_preferred_language_is_turned_on() {
+    let subs = [sub(10, 3, "eng", false), sidecar(11, 4, "ara")];
+    let always = subs_mode(SubtitleMode::Always, Some("ara"));
+    assert_eq!(pick_auto_subtitle(&subs, always, "eng"), Some(AutoSubtitle::Sidecar(11)));
+    assert_eq!(pick_dp_subtitle_pref(&subs, always, "eng"), None, "the embedded answer leaves it to the sidecar path");
+}
+
+/// The preferred language still outranks the container: a preferred-language file beats a
+/// foreign embedded track, and a preferred-language embedded track beats a foreign file.
+#[test]
+fn embedded_and_external_tracks_are_ranked_together_by_language() {
+    let always = subs_mode(SubtitleMode::Always, Some("ara"));
+    let subs = [sub(10, 3, "ara", false), sidecar(11, 4, "ara")];
+    assert_eq!(pick_auto_subtitle(&subs, always, "eng"), Some(AutoSubtitle::Embedded(10, 0)), "a tie keeps the document order");
+    let subs = [sub(10, 3, "eng", false), sidecar(11, 4, "ara")];
+    assert_eq!(pick_auto_subtitle(&subs, always, "eng"), Some(AutoSubtitle::Sidecar(11)));
+    let subs = [sidecar(11, 4, "eng"), sub(10, 3, "ara", false)];
+    assert_eq!(pick_auto_subtitle(&subs, always, "eng"), Some(AutoSubtitle::Embedded(10, 0)));
+}
+
+/// The modes that turn nothing on keep a file off, and a file the client cannot draw is never picked.
+#[test]
+fn external_subtitles_obey_the_mode_and_the_renderable_rule() {
+    let subs = [sidecar(11, 4, "ara")];
+    assert_eq!(pick_auto_subtitle(&subs, subs_mode(SubtitleMode::None, Some("ara")), "eng"), None);
+    assert_eq!(pick_auto_subtitle(&subs, subs_mode(SubtitleMode::OnlyForced, Some("ara")), "eng"), None);
+    assert_eq!(pick_auto_subtitle(&subs, SubtitleLangPrefs::default(), "eng"), None, "an unflagged file stays off by default");
+    assert_eq!(pick_auto_subtitle(&[forced(sidecar(11, 4, "ara"))], subs_mode(SubtitleMode::OnlyForced, None), "eng"),
+        Some(AutoSubtitle::Sidecar(11)));
+    let mut image = sidecar(12, 5, "ara");
+    image.codec = "pgssub".into();
+    assert_eq!(pick_auto_subtitle(&[image], subs_mode(SubtitleMode::Always, Some("ara")), "eng"), None, "an image file needs a server burn");
+    let mut keyless = sidecar(13, 6, "ara");
+    keyless.key.clear();
+    assert_eq!(pick_auto_subtitle(&[keyless], subs_mode(SubtitleMode::Always, Some("ara")), "eng"), None);
+}
+
 #[test]
 fn subtitle_modes_parse_jellyfins_names() {
     for (name, mode) in [

@@ -676,7 +676,7 @@ fn number(x: f64) -> String {
 /// line so events can be appended.
 pub(crate) fn header(style: &TextStyle) -> String {
     let scale = style.scale();
-    let fs = number(text_style::font_size(scale));
+    let fs = number(text_style::font_size(scale, style.em()));
     let margin = text_style::side_margin(scale);
     let mut h = String::from(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: 1920\nPlayResY: 1080\nWrapStyle: 1\n\

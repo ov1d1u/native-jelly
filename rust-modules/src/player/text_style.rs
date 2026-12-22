@@ -14,7 +14,9 @@ pub(crate) const HUD_LIFT: f32 = SUB_BASE_Y - SUB_CEIL_Y;
 pub(crate) const TOP_MARGIN_V: f32 = 100.0;
 // libass measures Inter Bold through its OS/2 win metrics (2929 / 2048),
 // while the old caption face used em pixels. Keep that conversion explicit.
-const INTER_BOLD_WIN_EM: f64 = 2929.0 / 2048.0;
+// Every other face has its own ratio (`sub_font::em`): a size that ignored it drew a server font
+// larger or smaller than Inter at the same setting (#82).
+pub(super) const INTER_BOLD_WIN_EM: f64 = 2929.0 / 2048.0;
 
 pub(crate) fn size_scale(size: SubtitleSize) -> f32 {
     match size {
@@ -42,11 +44,13 @@ pub(crate) fn bottom_margin_v(position: SubtitlePosition) -> u32 {
 pub(crate) fn bottom_anchor_y(position: SubtitlePosition) -> f32 {
     SCR_H - bottom_margin_v(position) as f32
 }
-pub(crate) fn font_size(scale: f32) -> f64 {
-    CAPTION_FACE as f64 * scale as f64 * INTER_BOLD_WIN_EM
+/// The ASS font size that draws a caption `scale` times Medium in a face libass sizes by `em`
+/// (its [`INTER_BOLD_WIN_EM`]-like ratio): the caption's cap height is the same whichever face it is.
+pub(crate) fn font_size(scale: f32, em: f64) -> f64 {
+    CAPTION_FACE as f64 * scale as f64 * em
 }
-pub(crate) fn line_spacing(scale: f32) -> f64 {
-    CAPTION_LINE_PITCH as f64 * scale as f64 - font_size(scale)
+pub(crate) fn line_spacing(scale: f32, em: f64) -> f64 {
+    CAPTION_LINE_PITCH as f64 * scale as f64 - font_size(scale, em)
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TextStyle {
@@ -75,10 +79,40 @@ impl TextStyle {
     pub(crate) fn scale(&self) -> f32 {
         size_scale(self.size)
     }
+    /// The em ratio of this style's face: Inter's for the bundled one, the server font's own
+    /// otherwise.
+    pub(crate) fn em(&self) -> f64 {
+        super::sub_font::em(self.font)
+    }
 }
 /// The lift while the transport is up: a placement below `Low` clears it where `Low` does.
 pub(crate) fn position_lift_over_hud(position: SubtitlePosition) -> f32 {
     position_lift(position).max(0.0)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    /// Issue #82: libass divides a style's font size by the face's own em ratio, so the size has
+    /// to carry it. Two faces of different ratios must draw the same caption height.
+    #[test]
+    fn a_caption_is_the_same_height_in_a_face_with_another_em_ratio() {
+        let inter = INTER_BOLD_WIN_EM;
+        let taller = inter * 1.25;
+        for scale in [0.78_f32, 1.0, 1.25, 1.5] {
+            let drawn = |em: f64| font_size(scale, em) / em;
+            assert!((drawn(inter) - drawn(taller)).abs() < 1e-9, "scale {scale}: the caption height moved with the face");
+        }
+    }
+
+    /// The bundled face keeps the size it always had.
+    #[test]
+    fn inter_keeps_its_size() {
+        assert!((font_size(1.0, INTER_BOLD_WIN_EM) - CAPTION_FACE as f64 * 2929.0 / 2048.0).abs() < 1e-9);
+        assert!((line_spacing(1.0, INTER_BOLD_WIN_EM) - (CAPTION_LINE_PITCH as f64 - font_size(1.0, INTER_BOLD_WIN_EM))).abs() < 1e-9);
+        assert_eq!(TextStyle::default().em(), INTER_BOLD_WIN_EM);
+    }
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 #include <ass/ass.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_TRUETYPE_TABLES_H
 #include <limits.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -47,7 +48,7 @@ static void quiet_message(int level, const char *format, va_list args, void *dat
     (void)level; (void)format; (void)args; (void)data;
 }
 
-unsigned plx_ass_abi_version(void) { return 4; }
+unsigned plx_ass_abi_version(void) { return 5; }
 
 void plx_ass_destroy(PlxAss *ctx)
 {
@@ -125,6 +126,33 @@ int plx_ass_set_family(PlxAss *ctx, const uint8_t *data, size_t len)
     }
     FT_Done_FreeType(freetype);
     return result;
+}
+
+/* The same choice as libass's set_font_metrics (ass_font.c), so the number is what libass divides
+ * a style's font size by: win metrics first, then typo, then the face's own, then its bounding box. */
+double plx_ass_face_em(const uint8_t *data, size_t len)
+{
+    if (!data || !len || len > MAX_FONT_BYTES) return 0;
+    FT_Library freetype;
+    FT_Face face;
+    double em = 0;
+    if (FT_Init_FreeType(&freetype)) return 0;
+    if (!FT_New_Memory_Face(freetype, data, (FT_Long)len, 0, &face)) {
+        long span = 0;
+        TT_OS2 *os2 = FT_Get_Sfnt_Table(face, FT_SFNT_OS2);
+        if (os2 && (short)os2->usWinAscent + (short)os2->usWinDescent != 0)
+            span = (short)os2->usWinAscent + (short)os2->usWinDescent;
+        else if (os2 && os2->sTypoAscender - os2->sTypoDescender != 0 && face->ascender - face->descender == 0)
+            span = os2->sTypoAscender - os2->sTypoDescender;
+        else if (face->ascender - face->descender != 0)
+            span = face->ascender - face->descender;
+        else
+            span = face->bbox.yMax - face->bbox.yMin;
+        if (span > 0 && face->units_per_EM > 0) em = (double)span / (double)face->units_per_EM;
+        FT_Done_Face(face);
+    }
+    FT_Done_FreeType(freetype);
+    return em;
 }
 
 int plx_ass_load(PlxAss *ctx, const uint8_t *data, size_t len, int script)

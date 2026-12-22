@@ -117,7 +117,10 @@ int main(void) {
     ASS_Image sign = {12, 8, 16, masks[0], 0xff000020, 5, 6, &outline};
     input = &sign;
     PlxAss *ctx = context();
-    assert(plx_ass_abi_version() == 4);
+    assert(plx_ass_abi_version() == 5);
+    assert(plx_ass_face_em(NULL, 0) == 0.0);
+    assert(plx_ass_face_em((const uint8_t *)"x", 0) == 0.0);
+    assert(plx_ass_face_em((const uint8_t *)"not a font", 10) == 0.0);
     assert(plx_ass_set_line_spacing(NULL, -3.5) == -1);
     assert(plx_ass_set_line_spacing(ctx, -3.5) == 0);
     assert(ctx->renderer->line_spacing == -3.5);
@@ -163,13 +166,18 @@ int main(void) {
 }
 '''
 
-# The facade reads a chosen font's family name through FreeType; nothing here calls it.
+# The facade reads a chosen font's family name and em metrics through FreeType. Every call here
+# fails to open a face, so only the refusal paths run; the metrics are read in the Rust native tests.
 FREETYPE = r'''
 typedef int FT_Library;
-typedef struct { char *family_name; } *FT_Face;
 typedef long FT_Long;
+typedef struct { long yMin, yMax; } FT_BBox;
+typedef struct { char *family_name; long ascender, descender; unsigned units_per_EM; FT_BBox bbox; } *FT_Face;
+typedef struct { unsigned short usWinAscent, usWinDescent; short sTypoAscender, sTypoDescender; } TT_OS2;
+#define FT_SFNT_OS2 2
 static int FT_Init_FreeType(FT_Library *l) { return 1; }
 static int FT_New_Memory_Face(FT_Library l, const unsigned char *d, FT_Long n, FT_Long i, FT_Face *f) { return 1; }
+static void *FT_Get_Sfnt_Table(FT_Face f, int tag) { return 0; }
 static void FT_Done_Face(FT_Face f) {}
 static void FT_Done_FreeType(FT_Library l) {}
 '''
@@ -178,7 +186,8 @@ with tempfile.TemporaryDirectory(prefix='plx-ass-regions-') as directory:
     folder = Path(directory)
     (folder / 'ass').mkdir()
     (folder / 'ass' / 'ass.h').write_text(HEADER)
-    (folder / 'ft2build.h').write_text('#define FT_FREETYPE_H "freetype.h"\n')
+    (folder / 'ft2build.h').write_text('#define FT_FREETYPE_H "freetype.h"\n#define FT_TRUETYPE_TABLES_H "tttables.h"\n')
+    (folder / 'tttables.h').write_text('/* the stand-in keeps its table types in freetype.h */\n')
     (folder / 'freetype.h').write_text(FREETYPE)
     source, binary = folder / 'test.c', folder / 'test'
     source.write_text(SOURCE)

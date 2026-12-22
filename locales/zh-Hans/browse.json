@@ -42,6 +42,7 @@
   "browse.detail.mark_show_watched": "整部剧标为已看",
   "browse.detail.mark_show_unwatched": "整部剧标为未看",
   "browse.detail.play_start": "从头播放",
+  "browse.detail.shuffle": "随机播放",
   "browse.detail.trailer": "预告片",
   "browse.detail.resume": "继续播放",
   "browse.detail.play": "播放",
@@ -451,5 +452,8 @@
   "browse.clock.notice_year": "电视时钟似乎有误（{year}年）。已通过记住的密钥连接。",
   "browse.clock.notice": "电视时钟似乎有误。已通过记住的密钥连接。",
   "browse.clock.no_key": "这台电视的时钟似乎有误。请将电视连接一次互联网，然后重试。",
-  "browse.clock.key_changed": "你的服务器密钥已更改。请将电视连接一次互联网，以便应用重新验证。"
+  "browse.clock.key_changed": "你的服务器密钥已更改。请将电视连接一次互联网，以便应用重新验证。",
+  "browse.library.all_tags": "全部标签",
+  "browse.library.genre_tag": "{genre} · {tag}",
+  "browse.library.tag": "标签"
 }

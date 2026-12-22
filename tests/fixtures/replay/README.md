@@ -112,6 +112,14 @@ use the existing Linux host software pacing (`WSL_DISTRO_NAME=synthetic-recordin
 `SDL_VIDEODRIVER=x11`) to hold recording at 60 Hz. Unpaced captures of those longer flows exceeded
 the reader's decoded-data budget and were discarded; its limits are unchanged.
 
+**State-shape migration (22 December 2026):** the screen shape inventory moved with the Favourites tab,
+the card-row spring pool and the Playlists grid's cell keys (`SCREEN_SHAPES_PIN`), so `Recording::parse`
+refused all three anchors and Linux Simulator CI failed 6 of 6 replays (shape `(3, 5200941760072369630)`
+to `(3, 7893151725731026146)`). They were captured afresh on the Linux simulator with `tests/focusfp.sh
+--rec --only 1` under Xvfb, and `--only 6,12` with the software pacing above, then replaced with
+`tools/nativejelly-rec rerecord`, anchors preserved. `tests/replay_fixtures.py` replays all three in both
+modes with 0 differences. Nothing was hand-edited.
+
 **Earlier migration:** Home, Settings, and Flow 12 Filmography anchors are accepted
 controlled-replay coverage. Flow 12 has typed initial state, exact synchronous admissions,
 recorded content results, and denied resource execution. This bounded support does not imply

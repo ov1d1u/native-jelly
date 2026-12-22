@@ -761,6 +761,7 @@ fn native_a_woff2_font_is_readable() {
 #[test]
 #[ignore = "requires the pinned native host libass artifact and packaged fonts"]
 fn native_the_chosen_font_draws_text_captions_and_leaves_authored_scripts() {
+    let _serial = nj_base::testlock::serial();
     let font = crate::player::sub_font::install("square.woff2", include_bytes!("testdata/square.woff2"));
     let solid = |origin| {
         let source = Arc::new(Source {
@@ -782,6 +783,47 @@ fn native_the_chosen_font_draws_text_captions_and_leaves_authored_scripts() {
     assert!(solid(Origin::Text(style)) > 700, "a text caption is drawn in the chosen face");
     assert!(solid(Origin::Authored) < 700, "an authored script keeps its own face");
     assert!(solid(Origin::Text(Default::default())) < 700, "no choice is Inter");
+    crate::player::sub_font::restore("");
+}
+
+/// The OS/2 win span over units per em of a plain TrueType file, read straight from its tables:
+/// what libass sizes a face by, computed without libass.
+fn win_em_from_tables(font: &[u8]) -> f64 {
+    let be16 = |at: usize| u16::from_be_bytes([font[at], font[at + 1]]) as f64;
+    let be32 = |at: usize| u32::from_be_bytes([font[at], font[at + 1], font[at + 2], font[at + 3]]) as usize;
+    let table = |tag: &[u8; 4]| {
+        (0..be16(4) as usize)
+            .map(|i| 12 + i * 16)
+            .find(|rec| &font[*rec..*rec + 4] == tag)
+            .map(|rec| be32(rec + 8))
+            .unwrap_or_else(|| panic!("no {tag:?} table"))
+    };
+    let (head, os2) = (table(b"head"), table(b"OS/2"));
+    (be16(os2 + 74) + be16(os2 + 76)) / be16(head + 18)
+}
+
+/// Issue #82: a server font was drawn larger or smaller than Inter at the same size setting,
+/// because the size assumed Inter's em ratio. The ratio the app measures is the one libass uses.
+#[test]
+#[ignore = "requires the pinned native host libass artifact and packaged fonts"]
+fn native_a_face_is_measured_by_the_ratio_libass_sizes_it_by() {
+    let _serial = nj_base::testlock::serial();
+    let dir = asset_dir();
+    let inter = std::fs::read(dir.join("appfont-bold.ttf")).unwrap();
+    assert!((super::face_em(&inter).unwrap() - crate::player::text_style::INTER_BOLD_WIN_EM).abs() < 1e-9);
+    for file in ["fonts/subs/NotoSansHebrew-Bold.ttf", "fonts/subs/NotoSansArabic-Bold.ttf", "fonts/subs/NotoSansThai-Bold.ttf"] {
+        let bytes = std::fs::read(dir.join(file)).unwrap();
+        let measured = super::face_em(&bytes).unwrap();
+        assert!((measured - win_em_from_tables(&bytes)).abs() < 1e-9, "{file}: {measured}");
+    }
+    assert!(super::face_em(b"not a font").is_none());
+    // The chosen face's ratio reaches the style a caption is drawn with, and only while it is chosen.
+    let noto = std::fs::read(dir.join("fonts/subs/NotoSansArabic-Bold.ttf")).unwrap();
+    let id = crate::player::sub_font::install("NotoSansArabic-Bold.ttf", &noto);
+    let style = crate::player::text_style::TextStyle { font: id, ..Default::default() };
+    assert!((style.em() - win_em_from_tables(&noto)).abs() < 1e-9);
+    assert_ne!(style.em(), crate::player::text_style::INTER_BOLD_WIN_EM, "the test needs a face whose ratio is not Inter's");
+    assert_eq!(crate::player::text_style::TextStyle::default().em(), crate::player::text_style::INTER_BOLD_WIN_EM);
     crate::player::sub_font::restore("");
 }
 

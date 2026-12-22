@@ -14,6 +14,8 @@ const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
 struct State {
     choice: String,
     loaded: Option<(u32, Font)>,
+    /// The loaded face's em ratio, measured once: `(id, ratio)`.
+    measured: Option<(u32, f64)>,
     loading: bool,
     ids: u32,
     list: Vec<String>,
@@ -22,7 +24,7 @@ struct State {
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
-    choice: String::new(), loaded: None, loading: false, ids: 0,
+    choice: String::new(), loaded: None, measured: None, loading: false, ids: 0,
     list: Vec::new(), listing: false, list_generation: 0,
 });
 
@@ -66,6 +68,27 @@ pub(crate) fn current_id() -> u32 {
         Some((id, font)) if !st.choice.is_empty() && (font.name == st.choice || st.loading) => *id,
         _ => 0,
     }
+}
+
+/// The em ratio libass sizes face `id` by (0 is Inter), so a caption is the same size in any font
+/// (#82). Measured by the renderer on first use and kept; Inter's when the face is gone or cannot
+/// be measured, which is the size the captions had before.
+pub(crate) fn em(id: u32) -> f64 {
+    use super::text_style::INTER_BOLD_WIN_EM;
+    if id == 0 {
+        return INTER_BOLD_WIN_EM;
+    }
+    if let Some((measured, em)) = state().measured {
+        if measured == id {
+            return em;
+        }
+    }
+    let Some(font) = font(id) else { return INTER_BOLD_WIN_EM };
+    let em = super::ass::face_em(&font.data);
+    if let Some(em) = em {
+        state().measured = Some((id, em));
+    }
+    em.unwrap_or(INTER_BOLD_WIN_EM)
 }
 
 /// A face as if the server had answered, chosen and loaded. Returns its style id.
