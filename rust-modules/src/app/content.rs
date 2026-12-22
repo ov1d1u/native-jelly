@@ -721,6 +721,8 @@ pub(crate) fn content_requests(app: &mut App, fr: &Frame) {
             &mut app.adapters.player,
             player_reqs,
             fr.now,
+            fr.ctrl,
+            is_ok(app.down_sym) || app.ptr.button_down,
             &mut app.refresh_hubs_at,
             &mut app.pages,
             &mut app.bridge,

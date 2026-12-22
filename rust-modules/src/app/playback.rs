@@ -546,12 +546,26 @@ pub(crate) fn commit_track(
     }
 }
 
+/// Arm the loop's deferred press for a player control. The key-up is read at ingest, before the
+/// request that arms the press is drained: a tap whose two edges share one input batch has already
+/// been released by now, and is told so here instead of waiting out `press::MAX_HOLD_MS`.
+fn arm_ctl_press(press: &mut crate::ui::press::Press, ok_armed: &mut bool, now: u32, ok_held: bool) {
+    press.begin_ctl(now);
+    if !ok_held {
+        press.release(now);
+    }
+    *ok_armed = true;
+}
+
 pub(crate) fn player_requests(
     repair: &mut crate::player::machine::RepairAttempt,
     ps: &mut crate::route::PlaybackSession,
     pa: &mut crate::player::adapter::PlayerAdapter,
     reqs: Vec<crate::screens::registry::PlayerReq>,
     now: u32,
+    // the control row's occupant this frame, and whether OK (or the pointer's button) is still down
+    ctrl: crate::appkit::player_hud::ControlSlot,
+    ok_held: bool,
     refresh_hubs_at: &mut u32,
     pages: &mut crate::ui::dispatch::Dispatcher<super::bridge::AppHost>,
     bridge: &mut super::bridge::Bridge,
@@ -632,8 +646,7 @@ pub(crate) fn player_requests(
                 pages.request(MachineId::Nav, NavOp::Present(AppArg::TrackChoice(arg)));
             }
             PlayerReq::ArmInfoPress => {
-                press.begin_ctl(now);
-                *ok_armed = true;
+                arm_ctl_press(press, ok_armed, now, ok_held);
             }
             PlayerReq::Info(action) => {
                 apply_info_action(ps, pa, action, refresh_hubs_at, pages, bridge)
@@ -649,8 +662,17 @@ pub(crate) fn player_requests(
             // existing commit-frame dispatch (`Route::Player => activate_player_row(...)`, below
             // in this same call chain) is unchanged and performs whatever the row decides.
             PlayerReq::ArmControlRow => {
-                press.begin_ctl(now);
-                *ok_armed = true;
+                // The page answers input for the row it last drew. If that was a stand-in and its
+                // segment ended on this very frame, the press was meant for a control that is gone:
+                // drop it, as `playback_tick` drops one already in flight.
+                if let Some(player) = super::bridge::player_mut(pages) {
+                    if !player.slot.is_discs() && ctrl.is_discs() {
+                        player.hud.nav = HudNav::HOME;
+                        player.publish();
+                        continue;
+                    }
+                }
+                arm_ctl_press(press, ok_armed, now, ok_held);
             }
             // The STOP key, a BACK with nothing else open and the failure read-out's own BACK
             // escape all reach the same ritual.
