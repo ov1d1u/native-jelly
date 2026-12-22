@@ -273,7 +273,22 @@ impl HudState {
         self.dismissed = false;
     }
 
-    /// A FRESH segment offer takes the control row: put the HUD ON SCREEN and, from rest, park the
+    /// **A fresh segment offer has arrived** — the loop calls this once per segment. `shown` is
+    /// whether the transport is on screen.
+    ///
+    /// Up Next raises the transport ([`Self::raise_for_offer`]): its countdown must be visible. A
+    /// Skip pill does not need it — over a hidden transport it stands alone on the bare video
+    /// (`PlayerScreen::skip_alone`) and OK presses it there — so it only takes the ring from rest
+    /// when the transport is already up, and leaves the linger and any dismissal as they were.
+    pub(crate) fn offer_began(&mut self, slot: crate::appkit::player_hud::ControlSlot, shown: bool, now: u32) {
+        if !matches!(slot, crate::appkit::player_hud::ControlSlot::Skip(_)) {
+            self.raise_for_offer(now, slot.primary_btn());
+        } else if shown {
+            self.park_for_offer(slot.primary_btn());
+        }
+    }
+
+    /// An Up Next offer takes the control row: put the HUD ON SCREEN and, from rest, park the
     /// ring on the row's primary so a bare OK acts on the offer in one press instead of
     /// raise-HUD → navigate → OK.
     ///
@@ -300,6 +315,10 @@ impl HudState {
     pub(crate) fn raise_for_offer(&mut self, now: u32, primary: c_int) {
         self.extend(now, HUD_LINGER_MS);
         self.dismissed = false;
+        self.park_for_offer(primary);
+    }
+
+    fn park_for_offer(&mut self, primary: c_int) {
         if self.nav.focus == 0 {
             self.nav.focus = 1;
             self.nav.btn = primary;
@@ -578,6 +597,34 @@ mod hud_visibility_tests {
                 crate::appkit::up_next::countdown_may_run(true, hud.nav.focus == 1, hud.nav.btn),
                 "…and RESTING on the primary, which is what the next frame's cancel rule asks"
             );
+        });
+    }
+
+    /// **A Skip offer does not bring the transport up.** Over the bare film the pill stands alone;
+    /// with the transport already up it takes the ring from rest and extends nothing.
+    #[test]
+    fn a_skip_offer_leaves_a_hidden_transport_hidden() {
+        use crate::metadata::{Marker, MarkerKind};
+        let ps = crate::route::PlaybackSession::IDLE;
+        let slot = |kind, final_seg, next| crate::appkit::player_hud::slot_for(
+            Some(Marker { kind, start_ms: 0, end_ms: 60_000, final_seg }), next, crate::route::NextEpisodeMode::Countdown);
+        with_state(PlaybackState::Playing, || {
+            let now = 10_000u32;
+            for kind in [MarkerKind::Intro, MarkerKind::Credits] {
+                for dismissed in [false, true] {
+                    let mut hud = HudState { dismissed, ..HudState::IDLE };
+                    hud.offer_began(slot(kind, false, false), false, now);
+                    assert!(!hud.visible(&ps, now, false), "the film stays bare");
+                    assert_eq!((hud.nav.focus, hud.dismissed), (0, dismissed));
+                }
+                let mut hud = HudState { until: now + 500, ..HudState::IDLE };
+                hud.offer_began(slot(kind, false, false), true, now);
+                assert_eq!((hud.nav.focus, hud.nav.btn), (1, 0), "transport up: one OK skips");
+                assert_eq!(hud.until, now + 500, "…and it still hides when it was going to");
+            }
+            let mut hud = HudState::IDLE;
+            hud.offer_began(slot(MarkerKind::Credits, true, true), false, now);
+            assert!(hud.visible(&ps, now, false), "Up Next still raises it: its countdown must be seen");
         });
     }
 

@@ -1628,11 +1628,10 @@ pub(crate) unsafe fn playback_tick(app: &mut App, fr: &mut Frame) {
                 if let Some((kind, start)) = offer {
                     log(&format!("marker offer: {kind:?} at {}s", start / 1000));
                 }
-                // A segment beginning puts the HUD ON SCREEN and offers the row — the timer,
-                // the DISMISSAL and the ring in one act, because raising the timer alone left
-                // the tile behind a transport nobody drew. `HudState::raise_for_offer` is where
-                // that rule, its resting-position clause and the bug are written down.
-                player.hud.raise_for_offer(fr.now, fr.ctrl.primary_btn());
+                // Up Next puts the HUD ON SCREEN; a Skip pill stands alone over the bare video
+                // and leaves a hidden HUD hidden. `HudState::offer_began` holds that rule.
+                let shown = player.hud_up(&app.player.session, fr.now);
+                player.hud.offer_began(fr.ctrl, shown, fr.now);
             } else if crate::appkit::player_hud::standin_left_the_ring(
                 player.hud.was_standin,
                 fr.ctrl,
@@ -4588,6 +4587,53 @@ mod lifecycle_regression_tests {
             rig.app.route().id(),
         );
         assert_eq!(rig.app.pages.nav.top_page().map(|e| e.id), Some(origin));
+    }
+
+    /// **Skipping from the lone Skip pill never brings the transport up.** The press is deferred,
+    /// so the skip itself runs in `activate_player_row`, which ends by re-arming the linger, and
+    /// the seek it asks for is a loading state that shows the transport unless it is dismissed.
+    /// Both came up over the film on the television. With the transport already up, a skip keeps
+    /// it up as before.
+    #[test]
+    fn skipping_from_the_lone_pill_leaves_the_transport_down() {
+        let _serial = nj_base::testlock::serial();
+        let Some(mut rig) = Rig::new() else {
+            eprintln!("SKIPPED skipping_from_the_lone_pill_leaves_the_transport_down: \
+                lifecycle fixture worker thread could not be spawned");
+            return;
+        };
+        struct Restore(u8);
+        impl Drop for Restore { fn drop(&mut self) { crate::player::restore_state_for_test(self.0); } }
+        let _restore = Restore(crate::player::swap_state_for_test(crate::player::PlaybackState::Playing));
+        rig.request();
+        rig.resolve();
+        rig.accept_start();
+        frame(&mut rig.app, 16);
+        let marker = crate::metadata::Marker { kind: crate::metadata::MarkerKind::Intro,
+            start_ms: 1_000, end_ms: 60_000, final_seg: false };
+        let slot = crate::appkit::player_hud::slot_for(Some(marker), false, crate::route::NextEpisodeMode::Countdown);
+        let now = 10_000;
+        let mut skip = |until: u32| {
+            crate::player::swap_state_for_test(crate::player::PlaybackState::Playing);
+            let app = &mut rig.app;
+            let player = super::super::bridge::player_mut(&mut app.pages).expect("premise: the player is mounted");
+            player.slot = slot;
+            player.transport = true;
+            player.hud.dismissed = false; // a bound key has just cleared any dismissal
+            player.hud.until = until;
+            assert_eq!(player.skip_alone(&app.player.session, now), until == 0, "premise");
+            let mut refresh = 0;
+            unsafe {
+                activate_player_row(&mut app.player.session, &mut app.adapters.player, slot, now,
+                    &mut refresh, &mut app.pages, &mut app.bridge);
+            }
+            let up = |app: &App, t| super::super::bridge::player(&app.pages).unwrap().hud_up(&app.player.session, t);
+            let after = up(app, now + 16);
+            crate::player::swap_state_for_test(crate::player::PlaybackState::Seeking);
+            (after, up(app, now + 32))
+        };
+        assert_eq!(skip(0), (false, false), "(after the skip, while its seek loads): the film stays bare");
+        assert!(skip(now + 1_000).0, "a skip from the visible transport keeps it up");
     }
 
     /// **"Back hides controls", through the real loop.** The screen-level test drives
